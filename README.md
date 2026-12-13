@@ -4,8 +4,6 @@ BACcheck reads a BACnet/IP capture (pcap/pcapng), decodes it, and detects the to
 network problems a field engineer needs to fix — delivered as a field-engineer-facing
 HTML report with prescriptive remediation steps. An interactive TUI is planned for v2.
 
-Design decisions are tracked on the [wayfinder map](https://github.com/xtr3m3b00t3r/bacnetPcapCheck/issues/15).
-
 ## Licence
 
 BACcheck is released under the [MIT Licence](LICENSE) — use it, study it, change it,
