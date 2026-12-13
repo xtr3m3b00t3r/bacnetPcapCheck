@@ -304,6 +304,50 @@ fn committed_site_matches_the_sources() {
 }
 
 #[test]
+fn landing_page_embeds_the_hero_and_every_detector_recording() {
+    // The page loads each recording as a separate file beside it; no media is inlined. The
+    // files themselves are checked by eye, never here.
+    let page = landing();
+    let demos: Vec<_> = xtask::demo::all().collect();
+    assert_eq!(demos.len(), 11, "the hero plus ten detectors");
+    assert_eq!(page.matches("<video ").count(), demos.len());
+    let dir = docs_src().join("../demo");
+    for demo in &demos {
+        let src = format!("src=\"demo/{}\"", demo.video_name());
+        assert!(page.contains(&src), "landing page misses {src}");
+        assert!(
+            page.contains(demo.title),
+            "landing page misses the title {}",
+            demo.title
+        );
+        let path = dir.join(demo.video_name());
+        let size = std::fs::metadata(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .len();
+        assert!(size > 0, "{} is empty", path.display());
+    }
+    // The manual stays one self-contained text file: none of the recordings reaches it.
+    // Prove the guard fires for each forbidden class before trusting its pass.
+    for sample in [
+        "<video controls src=\"demo/hero.mp4\"></video>",
+        "Open demo/hero.mp4",
+    ] {
+        assert!(
+            manual_media_violation(sample).is_some(),
+            "the manual media guard misses {sample}"
+        );
+    }
+    assert_eq!(manual_media_violation(&manual()), None);
+}
+
+/// A recording in the manual: the manual must stay one self-contained text file.
+fn manual_media_violation(html: &str) -> Option<&'static str> {
+    ["<video", ".mp4"]
+        .into_iter()
+        .find(|forbidden| html.contains(forbidden))
+}
+
+#[test]
 fn landing_page_says_what_it_is_and_links_to_manual_and_download() {
     let page = landing();
     // The manual and the download are both reachable from the landing page, at their new

@@ -11,6 +11,8 @@ use baccheck_core::report::{render_html, IssueId};
 use clap::CommandFactory;
 use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag};
 
+use crate::demo;
+
 const CARBON_CSS: &str = include_str!("../../baccheck-core/assets/carbon.min.css");
 const DOCS_CSS: &str = include_str!("../assets/docs.css");
 
@@ -298,6 +300,28 @@ pub fn build_landing_page() -> String {
             "It is one self-contained file, so it opens offline on an air-gapped network.</p>",
         ],
     );
+    let _ = writeln!(out, "</section>");
+    let _ = writeln!(out, "<section>");
+    let _ = writeln!(out, "<h2>Demos</h2>");
+    prose(
+        &mut out,
+        &[
+            "<p>Every recording runs the real BACcheck binary on a synthetic capture.",
+            "The hero shows the whole path from capture to report; each detector recording",
+            "shows its one finding and the fix.</p>",
+        ],
+    );
+    let _ = writeln!(out, "<div class=\"demo-grid\">");
+    for demo in demo::all() {
+        let _ = writeln!(
+            out,
+            "<figure class=\"demo-card\"><video controls preload=\"metadata\" playsinline \
+             src=\"demo/{}\"></video><figcaption>{}</figcaption></figure>",
+            demo.video_name(),
+            escape(demo.title)
+        );
+    }
+    let _ = writeln!(out, "</div>");
     let _ = writeln!(out, "</section>");
     let _ = writeln!(out, "<section>");
     let _ = writeln!(out, "<h2>The series</h2>");

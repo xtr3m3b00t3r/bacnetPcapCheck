@@ -60,6 +60,14 @@ main.doc-main { padding: 2rem 3rem; max-width: 48rem; }
 .landing-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0 0 1rem; }
 .landing-actions a.cds--btn { white-space: nowrap; }
 .landing-author p { margin: 0; }
+.demo-grid { display: grid; gap: 1.5rem; margin: 1rem 0 0; }
+.demo-card { margin: 0; }
+.demo-card video { display: block; width: 100%; height: auto; background: #161616; border: 1px solid var(--cds-border-subtle, #e0e0e0); }
+.demo-card figcaption { font-size: 0.875rem; margin-top: 0.375rem; }
+
+@media (min-width: 42rem) {
+  .demo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 @media (max-width: 42rem) {
   .doc-shell { grid-template-columns: 1fr; }

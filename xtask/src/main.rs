@@ -6,8 +6,9 @@
 //! `scripts/sync-site` and committed here; this command does not touch them.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
@@ -23,6 +24,23 @@ enum Task {
     /// Build the landing page (docs/index.html), the manual (docs/manual.html) and the sample
     /// report (docs/sample-report.html)
     DocsBuild,
+    /// Regenerate the demo captures and re-render every recording with VHS
+    Demo,
+    /// Print a rendered report as plain text, typed out at a reading pace (used by the demo tapes)
+    #[command(hide = true)]
+    ShowReport {
+        /// The report HTML written by `baccheck`
+        report: PathBuf,
+        /// Milliseconds between characters
+        #[arg(long, default_value_t = 8)]
+        char_ms: u64,
+        /// Extra milliseconds at the end of each line
+        #[arg(long, default_value_t = 200)]
+        line_ms: u64,
+        /// Wrap the text at this many columns
+        #[arg(long, default_value_t = 112)]
+        width: usize,
+    },
 }
 
 /// Writes one built page under `docs/`, or says why it could not.
@@ -66,6 +84,48 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(code) => code,
+            }
+        }
+        Task::Demo => {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            match xtask::demo::render(&root) {
+                Ok(()) => {
+                    println!("rendered the hero and ten detector recordings");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("demo failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Task::ShowReport {
+            report,
+            char_ms,
+            line_ms,
+            width,
+        } => {
+            let html = match std::fs::read_to_string(&report) {
+                Ok(html) => html,
+                Err(e) => {
+                    eprintln!("cannot read {}: {e}", report.display());
+                    return ExitCode::FAILURE;
+                }
+            };
+            let pace = xtask::typewriter::Pace {
+                char_delay: Duration::from_millis(char_ms),
+                line_delay: Duration::from_millis(line_ms),
+            };
+            let text = xtask::typewriter::report_text(&html, width);
+            match xtask::typewriter::type_out(&text, &pace, &mut io::stdout().lock()) {
+                Ok(()) => {
+                    println!();
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("cannot print the report: {e}");
+                    ExitCode::FAILURE
+                }
             }
         }
     }
