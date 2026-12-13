@@ -14,6 +14,15 @@ ship it in whatever you want, no strings. If it helps you, that's what it's for.
 This is a personal project, shared to demonstrate engineering craft; it is not a
 product or a business.
 
+## Use at your own risk
+
+BACcheck reads a capture and gives you its best reading of it. That reading can be
+wrong, and a clean report is not proof of a healthy network. Check findings against
+the capture and your own judgement before you change anything on a live system.
+
+You use it at your own risk. I accept no liability for anything that follows from
+using it. The full terms are in the [MIT Licence](LICENSE).
+
 ## Documentation
 
 The site is live at https://xtr3m3b00t3r.github.io/bacnetPcapCheck/, served from the `docs` folder.
