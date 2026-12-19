@@ -6,6 +6,28 @@ HTML report with prescriptive remediation steps. The native desktop app, `bacche
 opens one capture and presents the report view directly; it supersedes the previously
 planned TUI.
 
+## Download
+
+Prebuilt beta binaries are published on the
+[releases page](https://github.com/xtr3m3b00t3r/bacnetPcapCheck/releases/tag/v0.1.0-beta.1)
+as **v0.1.0-beta.1**:
+
+- **Linux x86_64:** download `baccheck-v0.1.0-beta.1-linux-x86_64.tar.gz`, extract it
+  (`tar -xzf baccheck-v0.1.0-beta.1-linux-x86_64.tar.gz`), then run
+  `baccheck-v0.1.0-beta.1-linux-x86_64/baccheck-gui` for the desktop app or
+  `baccheck-v0.1.0-beta.1-linux-x86_64/baccheck` for the CLI.
+- **Windows x86_64:** download `baccheck-v0.1.0-beta.1-windows-x86_64.zip`, extract it,
+  then run `baccheck-gui.exe` for the desktop app or `baccheck.exe` for the CLI.
+
+Each archive contains both `baccheck-gui` and `baccheck`, plus `README.md`, `LICENSE`,
+and `THIRD-PARTY-NOTICES.md`. Each download has a matching `.sha256` checksum file:
+verify it with `sha256sum -c <archive>.sha256` on Linux, or compare
+`certutil -hashfile <archive> SHA256` with the file contents on Windows.
+
+These are **beta builds**: unsigned binaries built from source, with no installers.
+Expect rough edges, and read [Use at your own risk](#use-at-your-own-risk) before
+relying on a report.
+
 ## Desktop GUI
 
 `baccheck-gui` is a native Rune + Carbon report viewer for Linux and Windows. Launch it
@@ -16,10 +38,6 @@ to start analysis immediately:
 cargo run -p baccheck-gui
 cargo run -p baccheck-gui -- path/to/capture.pcap
 ```
-
-Current releases are **beta builds**: unsigned binaries built from source, with no
-installers. Expect rough edges, and read [Use at your own risk](#use-at-your-own-risk)
-before relying on a report.
 
 The app analyses captures off the UI thread, follows the system light/dark appearance,
 and makes no outbound network calls. For a release binary:
