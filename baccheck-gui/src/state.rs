@@ -8,11 +8,67 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use baccheck_core::report::{Finding, Report};
+use baccheck_core::report::{Finding, Report, Severity};
 use rune::{Tx, Waker};
 
 /// Blocking analysis work for one capture path. The default is `baccheck_core::analyse_capture`.
 pub type Analyzer = Arc<dyn Fn(&Path) -> Result<Report, String> + Send + Sync>;
+
+/// Minimum-severity filter applied to the report view only. `All` means no minimum threshold;
+/// [`SeverityFilter::minimum`] gives the `Option<Severity>` the HTML exporter takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeverityFilter {
+    #[default]
+    All,
+    Critical,
+    HighPlus,
+    MediumPlus,
+}
+
+impl SeverityFilter {
+    /// Every filter option, in display order.
+    pub const ALL: [SeverityFilter; 4] = [
+        SeverityFilter::All,
+        SeverityFilter::Critical,
+        SeverityFilter::HighPlus,
+        SeverityFilter::MediumPlus,
+    ];
+
+    /// Visible option label.
+    pub fn label(self) -> &'static str {
+        match self {
+            SeverityFilter::All => "All",
+            SeverityFilter::Critical => "Critical",
+            SeverityFilter::HighPlus => "High+",
+            SeverityFilter::MediumPlus => "Medium+",
+        }
+    }
+
+    /// Stable key suffix for the option control.
+    pub fn id(self) -> &'static str {
+        match self {
+            SeverityFilter::All => "all",
+            SeverityFilter::Critical => "critical",
+            SeverityFilter::HighPlus => "high-plus",
+            SeverityFilter::MediumPlus => "medium-plus",
+        }
+    }
+
+    /// Minimum severity for export, or `None` for `All` (no threshold).
+    pub fn minimum(self) -> Option<Severity> {
+        match self {
+            SeverityFilter::All => None,
+            SeverityFilter::Critical => Some(Severity::Critical),
+            SeverityFilter::HighPlus => Some(Severity::High),
+            SeverityFilter::MediumPlus => Some(Severity::Medium),
+        }
+    }
+
+    /// Whether a finding of `severity` is visible under this filter.
+    pub fn includes(self, severity: Severity) -> bool {
+        self.minimum().is_none_or(|minimum| severity >= minimum)
+    }
+}
 
 struct AnalysisOutcome {
     generation: u64,
@@ -22,7 +78,8 @@ struct AnalysisOutcome {
 /// The whole application state behind the view.
 pub struct State {
     report: Option<Report>,
-    selected: usize,
+    filter: SeverityFilter,
+    selected: Option<usize>,
     analyzing: Option<PathBuf>,
     error: Option<String>,
     generation: u64,
@@ -55,7 +112,8 @@ impl State {
     pub fn with_analyzer(path: Option<PathBuf>, analyzer: Analyzer) -> Self {
         Self {
             report: None,
-            selected: 0,
+            filter: SeverityFilter::All,
+            selected: None,
             analyzing: None,
             error: None,
             generation: 0,
@@ -84,14 +142,10 @@ impl State {
         if outcome.generation != self.generation {
             return false;
         }
-        self.analyzing = None;
         match outcome.result {
-            Ok(report) => {
-                self.report = Some(report);
-                self.selected = 0;
-                self.error = None;
-            }
+            Ok(report) => self.show_report(report),
             Err(message) => {
+                self.analyzing = None;
                 self.error = Some(message);
             }
         }
@@ -140,19 +194,63 @@ impl State {
         self.analyzing = None;
         self.error = None;
         *lock(&self.outcome) = None;
-        self.selected = 0;
         self.report = Some(report);
+        self.selected = self.first_visible();
     }
 
-    /// Selects a finding by its index in `Report` order.
-    pub fn select(&mut self, index: usize) {
-        if self
-            .report
-            .as_ref()
-            .is_some_and(|report| index < report.findings.len())
-        {
-            self.selected = index;
+    /// Changes the minimum-severity filter. A still-visible selection is preserved; otherwise
+    /// the first visible finding is selected, or nothing when the filter hides every finding.
+    pub fn set_filter(&mut self, filter: SeverityFilter) {
+        self.filter = filter;
+        if self.report.is_some() {
+            let keep = self.selected.filter(|&index| self.is_visible(index));
+            self.selected = keep.or_else(|| self.first_visible());
+        } else {
+            self.selected = None;
         }
+    }
+
+    pub fn filter(&self) -> SeverityFilter {
+        self.filter
+    }
+
+    /// Selects a visible finding by its index in `Report` order.
+    pub fn select(&mut self, index: usize) {
+        if self.is_visible(index) {
+            self.selected = Some(index);
+        }
+    }
+
+    /// Selects a visible finding by its zero-based position in the filtered list.
+    pub fn select_visible(&mut self, visible_index: usize) {
+        let filter = self.filter;
+        let selected = self.report.as_ref().and_then(|report| {
+            report
+                .findings
+                .iter()
+                .enumerate()
+                .filter(|(_, finding)| filter.includes(finding.severity))
+                .nth(visible_index)
+                .map(|(index, _)| index)
+        });
+        if let Some(index) = selected {
+            self.selected = Some(index);
+        }
+    }
+
+    fn is_visible(&self, index: usize) -> bool {
+        self.report
+            .as_ref()
+            .and_then(|report| report.findings.get(index))
+            .is_some_and(|finding| self.filter.includes(finding.severity))
+    }
+
+    fn first_visible(&self) -> Option<usize> {
+        let report = self.report.as_ref()?;
+        report
+            .findings
+            .iter()
+            .position(|finding| self.filter.includes(finding.severity))
     }
 
     pub fn report(&self) -> Option<&Report> {
@@ -160,12 +258,12 @@ impl State {
     }
 
     pub fn selected_finding(&self) -> Option<&Finding> {
-        self.report.as_ref()?.findings.get(self.selected)
+        let report = self.report.as_ref()?;
+        self.selected.and_then(|index| report.findings.get(index))
     }
 
     pub fn selected_index(&self) -> Option<usize> {
-        let report = self.report.as_ref()?;
-        (self.selected < report.findings.len()).then_some(self.selected)
+        self.selected
     }
 
     pub fn is_analyzing(&self) -> bool {

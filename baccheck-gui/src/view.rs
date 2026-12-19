@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use baccheck_core::report::{Finding, Report, Severity};
 use rune::{
-    col, el, row, text, Cursor, Cx, El, FileDialogOptions, FileDialogResult, ScrollSpec, Tx,
+    col, el, row, text, Cursor, Cx, El, FileDialogOptions, FileDialogResult, FocusGroupMove,
+    Orientation, ScrollSpec, Tx,
 };
 
 use crate::carbon::{
     self, BODY_01, BODY_01_MED, BODY_02, BODY_COMPACT, HEADING_03, HEADING_04, LABEL_01,
     LABEL_01_MED, MONO_01, T,
 };
-use crate::state::State;
+use crate::state::{SeverityFilter, State};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = T::new(cx.system_dark());
@@ -292,11 +293,11 @@ fn report_view(s: &State, report: &Report, t: T) -> El {
     if let Some(error) = s.error() {
         body = body.child(error_strip(error, t));
     }
-    body.child(report_summary(report, t))
+    body.child(report_summary(s, report, t))
         .child(report_split(s, report, t))
 }
 
-fn report_summary(report: &Report, t: T) -> El {
+fn report_summary(s: &State, report: &Report, t: T) -> El {
     let mut summary = col()
         .key("report-summary")
         .w_full()
@@ -347,8 +348,59 @@ fn report_summary(report: &Report, t: T) -> El {
                 .wrap()
                 .font(LABEL_01)
                 .color(t.text_secondary),
-        );
+        )
+        .child(severity_filter(s, t));
     summary
+}
+
+fn severity_filter(s: &State, t: T) -> El {
+    let current = s.filter();
+    let mut group = row()
+        .key("severity-filter")
+        .role("radiogroup")
+        .label("Minimum severity filter")
+        .orientation(Orientation::Horizontal)
+        .gap(8.0)
+        .items_center()
+        .focus_group();
+    for filter in SeverityFilter::ALL {
+        let active = filter == current;
+        let label = filter.label();
+        let mut chip = row()
+            .key(format!("severity-filter-{}", filter.id()))
+            .h(32.0)
+            .px(12.0)
+            .items_center()
+            .justify_center()
+            .role("radio")
+            .label(format!("Minimum severity: {label}"))
+            .checked(active)
+            .focus_selected(active)
+            .focusable(true)
+            .on_press(move |s: &mut State| s.set_filter(filter))
+            .child(text(label).font(BODY_COMPACT).color(if active {
+                t.text_on_color
+            } else {
+                t.text_primary
+            }));
+        chip = if active {
+            chip.fill(t.button_primary)
+        } else {
+            chip.fill(t.layer01).border(1.0, t.border_subtle)
+        };
+        group = group.child(chip);
+    }
+    row()
+        .key("severity-filter-row")
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .child(
+            text("Minimum severity")
+                .font(LABEL_01_MED)
+                .color(t.text_secondary),
+        )
+        .child(group)
 }
 
 fn bluf_block(report: &Report, t: T) -> El {
@@ -405,6 +457,12 @@ fn bluf_block(report: &Report, t: T) -> El {
 
 fn report_split(s: &State, report: &Report, t: T) -> El {
     let selected = s.selected_index();
+    let filter = s.filter();
+    let visible_total = report
+        .findings
+        .iter()
+        .filter(|finding| filter.includes(finding.severity))
+        .count();
     let left_top = col()
         .key("findings-top")
         .w_full()
@@ -425,6 +483,12 @@ fn report_split(s: &State, report: &Report, t: T) -> El {
         .key("findings-list")
         .role("listbox")
         .label("Findings")
+        .orientation(Orientation::Vertical)
+        .focus_group()
+        .focus_group_memory(true)
+        .on_focus_group_move(|s: &mut State, mv: FocusGroupMove, _tx: &mut Tx| {
+            s.select_visible(mv.index);
+        })
         .w_full();
     if report.findings.is_empty() {
         rows = rows.child(
@@ -434,9 +498,24 @@ fn report_split(s: &State, report: &Report, t: T) -> El {
                     .color(t.text_secondary),
             ),
         );
-    }
-    for (idx, finding) in report.findings.iter().enumerate() {
-        rows = rows.child(finding_row(idx, finding, selected == Some(idx), t));
+    } else if visible_total == 0 {
+        rows = rows.child(empty_list_text("empty-filter-list", t));
+    } else {
+        let mut position = 0;
+        for (idx, finding) in report.findings.iter().enumerate() {
+            if !filter.includes(finding.severity) {
+                continue;
+            }
+            position += 1;
+            rows = rows.child(finding_row(
+                idx,
+                position,
+                visible_total,
+                finding,
+                selected == Some(idx),
+                t,
+            ));
+        }
     }
     let list = col()
         .key("findings-scroll")
@@ -459,21 +538,14 @@ fn report_split(s: &State, report: &Report, t: T) -> El {
 
     let detail = match s.selected_finding() {
         Some(finding) => finding_detail(finding, t),
-        None => col()
-            .key("finding-detail")
-            .role("region")
-            .label("Finding detail")
-            .w_full()
-            .max_w(780.0)
-            .px(32.0)
-            .pt(24.0)
-            .pb(96.0)
-            .gap(24.0)
-            .child(
-                text("This capture has no findings.")
-                    .font(BODY_02)
-                    .color(t.text_secondary),
-            ),
+        None if report.findings.is_empty() => {
+            empty_detail("This capture has no findings.", None, t)
+        }
+        None => empty_detail(
+            "No findings match the current severity filter.",
+            Some("empty-filter-detail"),
+            t,
+        ),
     };
     let right = col()
         .key("finding-detail-scroll")
@@ -494,7 +566,36 @@ fn report_split(s: &State, report: &Report, t: T) -> El {
         .child(right)
 }
 
-fn finding_row(idx: usize, f: &Finding, selected: bool, t: T) -> El {
+fn empty_list_text(key: &'static str, t: T) -> El {
+    row().px(16.0).py(24.0).child(
+        text("No findings match the current severity filter.")
+            .key(key)
+            .w_full()
+            .wrap()
+            .font(BODY_01)
+            .color(t.text_secondary),
+    )
+}
+
+fn empty_detail(message: &str, key: Option<&'static str>, t: T) -> El {
+    let mut label = text(message).font(BODY_02).color(t.text_secondary);
+    if let Some(key) = key {
+        label = label.key(key);
+    }
+    col()
+        .key("finding-detail")
+        .role("region")
+        .label("Finding detail")
+        .w_full()
+        .max_w(780.0)
+        .px(32.0)
+        .pt(24.0)
+        .pb(96.0)
+        .gap(24.0)
+        .child(label)
+}
+
+fn finding_row(idx: usize, position: usize, total: usize, f: &Finding, selected: bool, t: T) -> El {
     let display_name = f.issue.spec().display_name;
     let accent = el()
         .w(4.0)
@@ -511,6 +612,7 @@ fn finding_row(idx: usize, f: &Finding, selected: bool, t: T) -> El {
         .focusable(true)
         .role("option")
         .label(format!("Select finding {display_name}"))
+        .position_in_set(position, total)
         .checked(selected)
         .focus_selected(selected)
         .on_press(move |s: &mut State| s.select(idx))

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use rune::{App, AppSpec};
 
-pub use state::{Analyzer, State};
+pub use state::{Analyzer, SeverityFilter, State};
 
 static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/IBMPlexSans-Light.ttf"),
