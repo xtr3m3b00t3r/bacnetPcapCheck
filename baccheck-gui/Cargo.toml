@@ -11,4 +11,16 @@ path = "src/main.rs"
 
 [dependencies]
 baccheck-core = { path = "../baccheck-core" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "fd7aa097b05b9a5860ba29aa591cffbfd06b4599", features = ["native-file-dialog"] }
+# Rune's default features include `devtools` (and `tooling`), which in debug builds enables the
+# loopback OTEL perf exporter when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The GUI is offline by
+# contract, so opt into only the runtime features a native desktop app needs. The app bundles
+# its own IBM Plex fonts, so `embedded-fonts`, media, and image codecs are omitted.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fd7aa097b05b9a5860ba29aa591cffbfd06b4599", default-features = false, features = [
+    "full-runtime",
+    "desktop-shell",
+    "native-file-dialog",
+    "accessibility",
+    "text-full",
+    "cpu-boot",
+    "x11",
+] }

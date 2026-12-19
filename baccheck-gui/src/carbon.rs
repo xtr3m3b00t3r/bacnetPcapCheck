@@ -11,7 +11,7 @@ fn c(hex: u32) -> Color {
 
 /// Carbon theme tokens: White for system-light, Gray 100 for system-dark.
 #[derive(Clone, Copy, Debug)]
-pub struct T {
+pub struct Theme {
     pub bg: Color,
     pub layer01: Color,
     pub layer02: Color,
@@ -52,7 +52,7 @@ pub struct T {
     pub shell_border: Color,
 }
 
-impl T {
+impl Theme {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
@@ -150,15 +150,26 @@ pub const HEADING_03: TextStyle = TextStyle::new(20.0, 400.0).lh(26.0);
 pub const HEADING_04: TextStyle = TextStyle::new(28.0, 400.0).lh(36.0);
 pub const MONO_01: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).mono();
 
+/// Uppercase severity label used in tags and accessible names so colour is never the only signal.
+pub fn severity_label(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "CRITICAL",
+        Severity::High => "HIGH",
+        Severity::Medium => "MEDIUM",
+        Severity::Low => "LOW",
+    }
+}
+
 /// Carbon severity tags use the same colour mapping as the HTML report, with the uppercase
 /// severity label so colour is never the only signal.
-pub fn severity_tag(severity: Severity, t: T) -> El {
-    let (bg, fg, label) = match severity {
-        Severity::Critical => (t.tag_red_bg, t.tag_red_fg, "CRITICAL"),
-        Severity::High => (t.tag_magenta_bg, t.tag_magenta_fg, "HIGH"),
-        Severity::Medium => (t.tag_warm_bg, t.tag_warm_fg, "MEDIUM"),
-        Severity::Low => (t.tag_cool_bg, t.tag_cool_fg, "LOW"),
+pub fn severity_tag(severity: Severity, t: Theme) -> El {
+    let (bg, fg) = match severity {
+        Severity::Critical => (t.tag_red_bg, t.tag_red_fg),
+        Severity::High => (t.tag_magenta_bg, t.tag_magenta_fg),
+        Severity::Medium => (t.tag_warm_bg, t.tag_warm_fg),
+        Severity::Low => (t.tag_cool_bg, t.tag_cool_fg),
     };
+    let label = severity_label(severity);
     row()
         .h(24.0)
         .px(8.0)
@@ -170,7 +181,7 @@ pub fn severity_tag(severity: Severity, t: T) -> El {
 }
 
 /// Carbon inline notification surface: layer surface with a coloured left rule.
-pub fn callout(title: &str, body: String, accent: Color, t: T) -> El {
+pub fn callout(title: &str, body: String, accent: Color, t: Theme) -> El {
     col()
         .w_full()
         .fill(t.layer01)

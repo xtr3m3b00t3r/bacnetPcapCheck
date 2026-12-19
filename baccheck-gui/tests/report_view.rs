@@ -10,49 +10,13 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use baccheck_core::report::Report;
-use baccheck_gui::carbon::T;
-use baccheck_gui::{build_app, AnalysisError, CancellationToken, State};
-use rune::{ElementInfo, Env, FileDialogKind, Runtime};
-
-fn runtime(state: State, dark: bool) -> Runtime<State> {
-    let mut rt = build_app(state).headless_runtime((1280.0, 860.0), Env::new(dark, 1.0));
-    rt.frame(0.0);
-    rt
-}
-
-fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
-        .unwrap_or_else(|| panic!("missing element with key {key:?}"))
-}
-
-fn text_of(rt: &Runtime<State>, key: &str) -> String {
-    element(rt, key)
-        .text
-        .unwrap_or_else(|| panic!("element {key:?} has no text"))
-}
-
-fn has_text(rt: &Runtime<State>, expected: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| e.text.as_deref() == Some(expected))
-}
-
-fn pump_until(rt: &mut Runtime<State>, mut ready: impl FnMut(&State) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        rt.frame(1.0 / 60.0);
-        if ready(&rt.state) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for background analysis"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
+use baccheck_gui::carbon::Theme;
+use baccheck_gui::{AnalysisError, CancellationToken, State};
+use common::{
+    directory_entries, element, gated_analyzer, has_text, pump_until, report_runtime, runtime,
+    text_of, TempDir,
+};
+use rune::{FileDialogKind, Runtime};
 
 fn scripted_analyzer() -> (
     mpsc::Sender<Result<Report, AnalysisError>>,
@@ -89,32 +53,10 @@ fn live_error_count(rt: &Runtime<State>) -> usize {
         .count()
 }
 
-fn gated_analyzer() -> (mpsc::Sender<Report>, baccheck_gui::Analyzer) {
-    let (tx, rx) = mpsc::channel::<Report>();
-    let rx = Arc::new(Mutex::new(rx));
-    let analyzer: baccheck_gui::Analyzer = Arc::new(
-        move |_path: &Path, _token: &CancellationToken| -> Result<Report, AnalysisError> {
-            let report = rx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .recv()
-                .map_err(|err| AnalysisError::Failed(err.to_string()))?;
-            Ok(report)
-        },
-    );
-    (tx, analyzer)
-}
-
-fn report_runtime() -> Runtime<State> {
-    let mut state = State::new();
-    state.show_report(common::report());
-    runtime(state, false)
-}
-
 #[test]
 fn empty_state_offers_drop_zone_open_action_and_formats() {
     let rt = runtime(State::new(), false);
-    let t = T::new(false);
+    let t = Theme::new(false);
 
     assert_eq!(element(&rt, "app-root").fill, t.bg);
     assert!(has_text(&rt, "Open a BACnet/IP capture"));
@@ -234,7 +176,7 @@ fn capture_path_argument_starts_analysis_immediately() {
 
 #[test]
 fn report_view_shows_health_bluf_stats_and_findings_in_report_order() {
-    let rt = report_runtime();
+    let rt = report_runtime(false);
 
     assert_eq!(
         text_of(&rt, "capture-stats"),
@@ -267,16 +209,16 @@ fn report_view_shows_health_bluf_stats_and_findings_in_report_order() {
     assert_eq!(
         options,
         vec![
-            "Select finding Duplicate device instance number",
-            "Select finding Broadcast / Who-Is storm",
-            "Select finding Duplicate BBMD / forwarding loop",
-            "Select finding Unresponsive device",
-            "Select finding Foreign-device registration failure",
-            "Select finding Segmentation misuse",
-            "Select finding Routing rejection",
-            "Select finding Confirmed-service retransmission",
-            "Select finding Incomplete BDT on BBMD",
-            "Select finding Unicast I-Am without directed Who-Is",
+            "Select finding CRITICAL: Duplicate device instance number, 7 occurrences, Device 101 @ 10.20.4.11:47808 +1 more",
+            "Select finding HIGH: Broadcast / Who-Is storm, 214 occurrences, Device 12 @ 10.20.4.3:47808 +1 more",
+            "Select finding HIGH: Duplicate BBMD / forwarding loop, 18 occurrences, Device 8 @ 10.20.4.1:47808 +1 more",
+            "Select finding MEDIUM: Unresponsive device, 12 occurrences, Device 310 @ 10.20.5.23:47808",
+            "Select finding MEDIUM: Foreign-device registration failure, 4 occurrences, Device 77 @ 10.20.6.10:47808",
+            "Select finding MEDIUM: Segmentation misuse, 9 occurrences, Device 144 @ 10.20.4.60:47808 +1 more",
+            "Select finding MEDIUM: Routing rejection, 6 occurrences, Device 44 @ 10.20.4.9:47808",
+            "Select finding MEDIUM: Confirmed-service retransmission, 23 occurrences, Device 44 @ 10.20.4.9:47808 +1 more",
+            "Select finding LOW: Incomplete BDT on BBMD, 2 occurrences, Device 8 @ 10.20.4.1:47808",
+            "Select finding LOW: Unicast I-Am without directed Who-Is, 5 occurrences, Device 61 @ 10.20.4.77:47808",
         ]
     );
 
@@ -351,7 +293,7 @@ fn capture_health_warning_is_absent_when_the_report_flag_is_clear() {
 
 #[test]
 fn selecting_a_finding_updates_the_detail_pane_and_selection_state() {
-    let mut rt = report_runtime();
+    let mut rt = report_runtime(false);
 
     rt.click("finding-1");
 
@@ -402,8 +344,8 @@ fn selecting_a_finding_updates_the_detail_pane_and_selection_state() {
 
 #[test]
 fn severity_tags_use_carbon_colours_with_uppercase_text() {
-    let rt = report_runtime();
-    let t = T::new(false);
+    let rt = report_runtime(false);
+    let t = Theme::new(false);
     let cases = [
         (0, t.tag_red_bg, "CRITICAL"),
         (1, t.tag_magenta_bg, "HIGH"),
@@ -440,9 +382,9 @@ fn severity_tags_use_carbon_colours_with_uppercase_text() {
 
 #[test]
 fn appearance_follows_system_dark_live() {
-    let mut rt = report_runtime();
-    let light = T::new(false);
-    let dark = T::new(true);
+    let mut rt = report_runtime(false);
+    let light = Theme::new(false);
+    let dark = Theme::new(true);
 
     assert_eq!(element(&rt, "app-root").fill, light.bg);
     assert_eq!(element(&rt, "findings-pane").fill, light.layer01);
@@ -749,19 +691,13 @@ fn dropping_an_unsupported_file_shows_inline_error_without_starting_analysis() {
 
 #[test]
 fn invalid_capture_file_shows_core_error_inline_and_writes_nothing() {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "baccheck-gui-invalid-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp capture dir");
-    let capture = dir.join("broken.pcap");
+    let dir = TempDir::new("invalid");
+    let capture = dir.path().join("broken.pcap");
     std::fs::write(&capture, b"junk").expect("write invalid capture");
     let expected = baccheck_core::analyse_capture(&capture)
         .expect_err("invalid capture must fail core analysis")
         .to_string();
-    let entries_before = directory_entries(&dir);
+    let entries_before = directory_entries(dir.path());
 
     let mut rt = runtime(State::new(), false);
     rt.drag_files(vec![capture.clone()], Some((640.0, 430.0)));
@@ -779,24 +715,7 @@ fn invalid_capture_file_shows_core_error_inline_and_writes_nothing() {
         "core error text is visible inline"
     );
     assert!(has_text(&rt, "Open a BACnet/IP capture"));
-    assert_eq!(directory_entries(&dir), entries_before);
-
-    std::fs::remove_dir_all(dir).ok();
-}
-
-fn directory_entries(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .expect("read temp capture dir")
-        .map(|entry| {
-            entry
-                .expect("temp dir entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
+    assert_eq!(directory_entries(dir.path()), entries_before);
 }
 
 #[test]
