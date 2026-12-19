@@ -2,24 +2,37 @@
 //!
 //! Native adapters (path argument, file picker, OS drop) all enter through [`State::open_capture`].
 //! Analysis runs on Rune's task pool and reports back through a shared slot plus the app waker;
-//! [`State::poll`] applies the outcome on the UI thread. Results carry the generation that
-//! requested them, so a superseded run can never replace a newer capture.
+//! [`State::poll`] applies the outcome on the UI thread. Each run carries a cancellation token and
+//! the generation that requested it: Cancel (or a newer import) signals the token and bumps the
+//! generation, so a cancelled or superseded run can never replace the current view.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use baccheck_core::report::{Finding, Report};
+use baccheck_core::CancellationToken;
 use rune::{Tx, Waker};
 
 /// Capture file extensions accepted by every import entry point (picker, OS drop, path argument).
 pub const CAPTURE_EXTENSIONS: &[&str] = &["pcap", "pcapng"];
 
-/// Blocking analysis work for one capture path. The default is `baccheck_core::analyse_capture`.
-pub type Analyzer = Arc<dyn Fn(&Path) -> Result<Report, String> + Send + Sync>;
+/// Why an analysis run did not produce a [`Report`].
+#[derive(Debug)]
+pub enum AnalysisError {
+    /// The run was cancelled cooperatively through its token.
+    Cancelled,
+    /// The capture could not be read or analysed; the message is user-facing.
+    Failed(String),
+}
+
+/// Blocking analysis work for one capture path. The default is
+/// `baccheck_core::analyse_capture_cancellable`.
+pub type Analyzer =
+    Arc<dyn Fn(&Path, &CancellationToken) -> Result<Report, AnalysisError> + Send + Sync>;
 
 struct AnalysisOutcome {
     generation: u64,
-    result: Result<Report, String>,
+    result: Result<Report, AnalysisError>,
 }
 
 /// The whole application state behind the view.
@@ -27,6 +40,7 @@ pub struct State {
     report: Option<Report>,
     selected: usize,
     analyzing: Option<PathBuf>,
+    token: Option<CancellationToken>,
     error: Option<String>,
     generation: u64,
     outcome: Arc<Mutex<Option<AnalysisOutcome>>>,
@@ -60,6 +74,7 @@ impl State {
             report: None,
             selected: 0,
             analyzing: None,
+            token: None,
             error: None,
             generation: 0,
             outcome: Arc::new(Mutex::new(None)),
@@ -78,7 +93,8 @@ impl State {
     }
 
     /// Frame poll hook: drains a landed analysis outcome and returns true when visible state
-    /// changed. Stale generations are discarded.
+    /// changed. Stale generations are discarded. A cancelled outcome leaves the previous report
+    /// and selection untouched and shows no error.
     pub fn poll(&mut self, _seconds: f64, _tx: &mut Tx) -> bool {
         let outcome = lock(&self.outcome).take();
         let Some(outcome) = outcome else {
@@ -88,13 +104,17 @@ impl State {
             return false;
         }
         self.analyzing = None;
+        self.token = None;
         match outcome.result {
             Ok(report) => {
                 self.report = Some(report);
                 self.selected = 0;
                 self.error = None;
             }
-            Err(message) => {
+            Err(AnalysisError::Cancelled) => {
+                self.error = None;
+            }
+            Err(AnalysisError::Failed(message)) => {
                 self.error = Some(message);
             }
         }
@@ -102,8 +122,9 @@ impl State {
     }
 
     /// Native import entry point: begins analysing `path` off the UI thread. The current report
-    /// and selection stay on screen until the new report arrives or an error is reported.
-    /// Unsupported file extensions are rejected inline without starting analysis.
+    /// and selection stay on screen until the new report arrives or an error is reported. A run
+    /// already in flight is cancelled cooperatively and fenced off as stale. Unsupported file
+    /// extensions are rejected inline without starting analysis.
     pub fn open_capture(&mut self, path: impl Into<PathBuf>) {
         let path = path.into();
         if !is_capture_path(&path) {
@@ -121,8 +142,13 @@ impl State {
             return;
         };
         self.pending_launch = None;
+        if let Some(token) = self.token.take() {
+            token.cancel();
+        }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        let token = CancellationToken::new();
+        self.token = Some(token.clone());
         self.analyzing = Some(path.clone());
         self.error = None;
         *lock(&self.outcome) = None;
@@ -130,7 +156,7 @@ impl State {
         let analyzer = Arc::clone(&self.analyzer);
         let outcome = Arc::clone(&self.outcome);
         let spawn = rune::task::spawn("baccheck-gui analysis", move || {
-            let result = analyzer(&path);
+            let result = analyzer(&path, &token);
             let mut slot = lock(&outcome);
             let keep = slot
                 .as_ref()
@@ -143,13 +169,32 @@ impl State {
         });
         if let Err(err) = spawn {
             self.analyzing = None;
+            self.token = None;
             self.error = Some(format!("Could not start capture analysis. {err}"));
         }
+    }
+
+    /// Cancels the in-flight analysis, if any, and returns to the previous report (selection
+    /// intact) or the empty state. The cancelled worker's result is fenced off and discarded.
+    pub fn cancel_analysis(&mut self) {
+        if !self.is_analyzing() {
+            return;
+        }
+        if let Some(token) = self.token.take() {
+            token.cancel();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.analyzing = None;
+        self.error = None;
+        *lock(&self.outcome) = None;
     }
 
     /// Replaces the visible report with a settled one, resetting selection and fencing any
     /// in-flight analysis.
     pub fn show_report(&mut self, report: Report) {
+        if let Some(token) = self.token.take() {
+            token.cancel();
+        }
         self.generation = self.generation.wrapping_add(1);
         self.analyzing = None;
         self.error = None;
@@ -209,8 +254,11 @@ fn is_capture_path(path: &Path) -> bool {
         })
 }
 
-fn analyse_path(path: &Path) -> Result<Report, String> {
-    baccheck_core::analyse_capture(path).map_err(|err| err.to_string())
+fn analyse_path(path: &Path, token: &CancellationToken) -> Result<Report, AnalysisError> {
+    baccheck_core::analyse_capture_cancellable(path, token).map_err(|err| match err {
+        baccheck_core::AnalysisError::Cancelled => AnalysisError::Cancelled,
+        baccheck_core::AnalysisError::Capture(err) => AnalysisError::Failed(err.to_string()),
+    })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
