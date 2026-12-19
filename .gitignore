@@ -1,5 +1,4 @@
 /target
-Cargo.lock
 *.pcap
 *.pcapng
 *.pdf
@@ -9,3 +8,6 @@ Cargo.lock
 /demo/captures
 /demo/gifs
 /demo/.config
+
+# Nested prototype crates keep their own ignored lockfiles.
+prototype/**/Cargo.lock

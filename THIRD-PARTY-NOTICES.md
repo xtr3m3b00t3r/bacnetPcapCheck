@@ -1,7 +1,8 @@
 # Third-party notices
 
 BACcheck is MIT-licensed (see `LICENSE`). Each report it writes embeds the following third-party
-material inside `baccheck-core/assets/carbon.min.css`.
+material inside `baccheck-core/assets/carbon.min.css`, and the desktop GUI bundles the IBM Plex
+font files in `baccheck-gui/assets/`.
 
 ## Carbon Design System (`@carbon/styles` 1.114.0)
 
@@ -9,7 +10,8 @@ Copyright IBM Corp. Licensed under the Apache License, Version 2.0.
 <https://www.apache.org/licenses/LICENSE-2.0>
 Source: <https://github.com/carbon-design-system/carbon>
 
-The compiled CSS is vendored with the remote `@font-face` rules removed.
+The compiled CSS is vendored with the remote `@font-face` rules removed. No Carbon icons are
+bundled or used by the GUI.
 
 ## IBM Plex (Sans Light, Regular, SemiBold; Mono Regular; Latin1 subset)
 
@@ -17,4 +19,5 @@ Copyright © 2017 IBM Corp., with Reserved Font Name "Plex". Licensed under the 
 License, Version 1.1. <https://openfontlicense.org>
 Source: <https://github.com/IBM/plex>
 
-The fonts are embedded as base64 woff2 data. They are not modified.
+The HTML report embeds the fonts as base64 woff2 data; the desktop GUI bundles the TrueType files.
+They are not modified.
