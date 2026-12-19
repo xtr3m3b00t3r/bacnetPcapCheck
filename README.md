@@ -17,6 +17,10 @@ cargo run -p baccheck-gui
 cargo run -p baccheck-gui -- path/to/capture.pcap
 ```
 
+Current releases are **beta builds**: unsigned binaries built from source, with no
+installers. Expect rough edges, and read [Use at your own risk](#use-at-your-own-risk)
+before relying on a report.
+
 The app analyses captures off the UI thread, follows the system light/dark appearance,
 and makes no outbound network calls. For a release binary:
 

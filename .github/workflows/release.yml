@@ -1,0 +1,82 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: linux-x86_64
+            archive: tar.gz
+            exe: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: windows-x86_64
+            archive: zip
+            exe: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --locked -p baccheck-cli -p baccheck-gui --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          stage="baccheck-${version}-${{ matrix.asset }}"
+          mkdir -p "dist/${stage}"
+          cp "target/${{ matrix.target }}/release/baccheck${{ matrix.exe }}" "dist/${stage}/"
+          cp "target/${{ matrix.target }}/release/baccheck-gui${{ matrix.exe }}" "dist/${stage}/"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md "dist/${stage}/"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a "${stage}.zip" "./dist/${stage}" >/dev/null
+          else
+            tar -C dist -czf "${stage}.tar.gz" "${stage}"
+          fi
+          sha256sum "${stage}.${{ matrix.archive }}" > "${stage}.${{ matrix.archive }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baccheck-${{ matrix.asset }}
+          path: |
+            baccheck-*.tar.gz
+            baccheck-*.zip
+            baccheck-*.sha256
+
+  publish:
+    name: publish beta release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          gh release create "$tag" dist/* \
+            --title "BACcheck ${tag} (beta)" \
+            --prerelease \
+            --notes-file .github/release-notes.md
