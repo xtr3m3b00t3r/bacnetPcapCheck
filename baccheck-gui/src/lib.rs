@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use rune::{App, AppSpec};
 
 pub use baccheck_core::CancellationToken;
-pub use state::{AnalysisError, Analyzer, State};
+pub use state::{AnalysisError, Analyzer, SeverityFilter, State};
 
 static FONTS: &[&[u8]] = &[
     include_bytes!("../assets/IBMPlexSans-Light.ttf"),
