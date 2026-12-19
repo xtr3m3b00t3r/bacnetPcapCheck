@@ -1,9 +1,11 @@
-//! Headless Rune runtime tests for the GUI state/view seam: empty state, file picker, off-thread
-//! analysis, report view, selection, theme and stale-result fencing.
+//! Headless Rune runtime tests for the GUI state/view seam: empty state, file picker, OS drop,
+//! import error recovery, off-thread analysis, report view, selection, theme and stale-result
+//! fencing.
 
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +52,37 @@ fn pump_until(rt: &mut Runtime<State>, mut ready: impl FnMut(&State) -> bool) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn scripted_analyzer() -> (mpsc::Sender<Result<Report, String>>, baccheck_gui::Analyzer) {
+    let (tx, rx) = mpsc::channel::<Result<Report, String>>();
+    let rx = Arc::new(Mutex::new(rx));
+    let analyzer: baccheck_gui::Analyzer =
+        Arc::new(move |_path: &Path| -> Result<Report, String> {
+            match rx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .recv()
+            {
+                Ok(outcome) => outcome,
+                Err(err) => Err(err.to_string()),
+            }
+        });
+    (tx, analyzer)
+}
+
+fn drop_files_onto(rt: &mut Runtime<State>, names: &[&str]) {
+    let paths: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    rt.drag_files(paths.clone(), Some((640.0, 430.0)));
+    rt.drop_files(paths, Some((640.0, 430.0)));
+    rt.frame(1.0 / 60.0);
+}
+
+fn live_error_count(rt: &Runtime<State>) -> usize {
+    rt.elements()
+        .iter()
+        .filter(|e| !e.exiting && e.key.as_deref() == Some("capture-error"))
+        .count()
 }
 
 fn gated_analyzer() -> (mpsc::Sender<Report>, baccheck_gui::Analyzer) {
@@ -465,4 +498,230 @@ fn stale_analysis_result_cannot_replace_the_current_capture() {
     );
     assert_eq!(text_of(&rt, "header-capture-name"), "second.pcap");
     assert!(!rt.state.is_analyzing());
+}
+
+#[test]
+fn dropping_a_capture_onto_the_window_opens_it_through_the_state_entry_point() {
+    let (release, analyzer) = gated_analyzer();
+    let mut rt = runtime(State::with_analyzer(None, analyzer), false);
+
+    drop_files_onto(&mut rt, &["dropped-site.pcapng"]);
+
+    assert_eq!(
+        rt.state.analyzing_path(),
+        Some(Path::new("dropped-site.pcapng"))
+    );
+    assert_eq!(text_of(&rt, "busy-title"), "Analysing dropped-site.pcapng…");
+
+    let mut report = common::report();
+    report.stats.capture_name = "dropped-site.pcapng".to_string();
+    release.send(report).expect("release fixture report");
+    pump_until(&mut rt, |state| state.report().is_some());
+
+    assert_eq!(text_of(&rt, "header-capture-name"), "dropped-site.pcapng");
+    assert_eq!(
+        text_of(&rt, "detail-issue-name"),
+        "Duplicate device instance number"
+    );
+}
+
+#[test]
+fn dropping_an_unsupported_file_shows_inline_error_without_starting_analysis() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let analyzer_calls = Arc::clone(&calls);
+    let analyzer: baccheck_gui::Analyzer = Arc::new(move |_path: &Path| {
+        analyzer_calls.fetch_add(1, Ordering::SeqCst);
+        Err("analysis must not start for an unsupported file".to_string())
+    });
+    let mut rt = runtime(State::with_analyzer(None, analyzer), false);
+
+    drop_files_onto(&mut rt, &["notes.txt"]);
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!rt.state.is_analyzing());
+    assert!(rt.state.report().is_none());
+    let message = rt
+        .state
+        .error()
+        .expect("unsupported-file error")
+        .to_string();
+    assert!(
+        message.contains("notes.txt"),
+        "error names the file: {message}"
+    );
+    assert!(
+        message.contains(".pcap and .pcapng"),
+        "error states accepted formats: {message}"
+    );
+    let callout = element(&rt, "capture-error");
+    assert_eq!(callout.role, "alert");
+    assert!(has_text(&rt, &message));
+    assert!(has_text(&rt, "Open a BACnet/IP capture"));
+}
+
+#[test]
+fn invalid_capture_file_shows_core_error_inline_and_writes_nothing() {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "baccheck-gui-invalid-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp capture dir");
+    let capture = dir.join("broken.pcap");
+    std::fs::write(&capture, b"junk").expect("write invalid capture");
+    let expected = baccheck_core::analyse_capture(&capture)
+        .expect_err("invalid capture must fail core analysis")
+        .to_string();
+    let entries_before = directory_entries(&dir);
+
+    let mut rt = runtime(State::new(), false);
+    rt.drag_files(vec![capture.clone()], Some((640.0, 430.0)));
+    rt.drop_files(vec![capture.clone()], Some((640.0, 430.0)));
+    rt.frame(1.0 / 60.0);
+    pump_until(&mut rt, |state| state.error().is_some());
+
+    assert_eq!(rt.state.error(), Some(expected.as_str()));
+    assert!(rt.state.report().is_none());
+    assert!(!rt.state.is_analyzing());
+    let callout = element(&rt, "capture-error");
+    assert_eq!(callout.role, "alert");
+    assert!(
+        has_text(&rt, &expected),
+        "core error text is visible inline"
+    );
+    assert!(has_text(&rt, "Open a BACnet/IP capture"));
+    assert_eq!(directory_entries(&dir), entries_before);
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
+fn directory_entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read temp capture dir")
+        .map(|entry| {
+            entry
+                .expect("temp dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn failed_import_keeps_loaded_report_and_selected_finding() {
+    let (outcome, analyzer) = scripted_analyzer();
+    let mut state = State::with_analyzer(None, analyzer);
+    state.show_report(common::report());
+    let mut rt = runtime(state, false);
+
+    rt.click("finding-2");
+    assert_eq!(
+        text_of(&rt, "detail-issue-name"),
+        "Duplicate BBMD / forwarding loop"
+    );
+    assert_eq!(rt.state.selected_index(), Some(2));
+
+    drop_files_onto(&mut rt, &["broken.pcap"]);
+    assert!(rt.state.is_analyzing());
+    assert_eq!(
+        text_of(&rt, "detail-issue-name"),
+        "Duplicate BBMD / forwarding loop"
+    );
+    assert!(element(&rt, "finding-2").item_selected);
+
+    let core_error = "capture is corrupt: capture ends abruptly (truncated)";
+    outcome
+        .send(Err(core_error.to_string()))
+        .expect("release failed analysis");
+    pump_until(&mut rt, |state| state.error().is_some());
+
+    assert_eq!(rt.state.error(), Some(core_error));
+    assert!(!rt.state.is_analyzing());
+    assert_eq!(rt.state.selected_index(), Some(2));
+    assert_eq!(
+        text_of(&rt, "detail-issue-name"),
+        "Duplicate BBMD / forwarding loop"
+    );
+    assert!(element(&rt, "finding-2").item_selected);
+    assert_eq!(
+        text_of(&rt, "finding-counts"),
+        "10 findings · 1 critical · 2 high · 5 medium · 2 low"
+    );
+    let callout = element(&rt, "capture-error");
+    assert_eq!(callout.role, "alert");
+    assert!(has_text(&rt, core_error));
+}
+
+#[test]
+fn opening_a_valid_capture_after_an_error_clears_error_and_shows_new_report() {
+    let (outcome, analyzer) = scripted_analyzer();
+    let mut state = State::with_analyzer(None, analyzer);
+    state.show_report(common::report());
+    let mut rt = runtime(state, false);
+
+    drop_files_onto(&mut rt, &["broken.pcap"]);
+    outcome
+        .send(Err("not a recognised pcap or pcapng file".to_string()))
+        .expect("release failed analysis");
+    pump_until(&mut rt, |state| state.error().is_some());
+    assert_eq!(element(&rt, "capture-error").role, "alert");
+
+    drop_files_onto(&mut rt, &["recovered-site.pcap"]);
+    assert!(rt.state.error().is_none());
+    assert_eq!(live_error_count(&rt), 0);
+    assert_eq!(
+        text_of(&rt, "detail-issue-name"),
+        "Duplicate device instance number"
+    );
+
+    let mut report = common::report();
+    report.stats.capture_name = "recovered-site.pcap".to_string();
+    outcome.send(Ok(report)).expect("release recovered report");
+    pump_until(&mut rt, |state| {
+        state
+            .report()
+            .is_some_and(|report| report.stats.capture_name == "recovered-site.pcap")
+    });
+
+    assert!(rt.state.error().is_none());
+    assert_eq!(live_error_count(&rt), 0);
+    assert_eq!(text_of(&rt, "header-capture-name"), "recovered-site.pcap");
+    assert_eq!(rt.state.selected_index(), Some(0));
+}
+
+#[test]
+fn empty_state_handles_import_error_and_recovers_on_next_valid_capture() {
+    let (outcome, analyzer) = scripted_analyzer();
+    let mut rt = runtime(State::with_analyzer(None, analyzer), false);
+
+    drop_files_onto(&mut rt, &["unreadable.pcap"]);
+    let core_error = "could not read capture: permission denied (os error 13)";
+    outcome
+        .send(Err(core_error.to_string()))
+        .expect("release failed analysis");
+    pump_until(&mut rt, |state| state.error().is_some());
+
+    assert_eq!(rt.state.error(), Some(core_error));
+    assert!(rt.state.report().is_none());
+    assert!(!rt.state.is_analyzing());
+    assert_eq!(element(&rt, "capture-error").role, "alert");
+    assert!(has_text(&rt, core_error));
+    assert!(has_text(&rt, "Open a BACnet/IP capture"));
+
+    drop_files_onto(&mut rt, &["good-site.pcap"]);
+    assert!(rt.state.error().is_none());
+    assert_eq!(live_error_count(&rt), 0);
+
+    let mut report = common::report();
+    report.stats.capture_name = "good-site.pcap".to_string();
+    outcome.send(Ok(report)).expect("release recovered report");
+    pump_until(&mut rt, |state| state.report().is_some());
+
+    assert!(rt.state.error().is_none());
+    assert_eq!(live_error_count(&rt), 0);
+    assert_eq!(text_of(&rt, "header-capture-name"), "good-site.pcap");
 }
