@@ -230,7 +230,7 @@ fn report_view_shows_health_bluf_stats_and_findings_in_report_order() {
     assert_eq!(text_of(&rt, "detail-occurrences"), "7 occurrences");
     assert_eq!(
         text_of(&rt, "detail-seen"),
-        "First seen 00:03 · last seen 02:08"
+        "First seen 1970-01-01 00:00:03 UTC · last seen 1970-01-01 00:02:08 UTC"
     );
     assert_eq!(
         text_of(&rt, "detail-device-0"),
@@ -304,7 +304,7 @@ fn selecting_a_finding_updates_the_detail_pane_and_selection_state() {
     assert_eq!(text_of(&rt, "detail-occurrences"), "214 occurrences");
     assert_eq!(
         text_of(&rt, "detail-seen"),
-        "First seen 00:01 · last seen 06:42"
+        "First seen 1970-01-01 00:00:01 UTC · last seen 1970-01-01 00:06:42 UTC"
     );
     assert_eq!(
         text_of(&rt, "detail-device-0"),

@@ -6,7 +6,7 @@ use baccheck_core::report::Finding;
 
 use crate::carbon::{self, Theme, BODY_01, HEADING_04, LABEL_01, LABEL_01_MED, MONO_01};
 
-use super::format::{fmt_duration, fmt_n, frames_text};
+use super::format::{fmt_n, fmt_time, frames_text};
 
 /// Shared detail-pane container so the selected-finding and empty-filter states align identically.
 pub(super) fn detail_pane() -> El {
@@ -53,10 +53,12 @@ pub(super) fn finding_detail(f: &Finding, t: Theme) -> El {
                 .child(
                     text(format!(
                         "First seen {} · last seen {}",
-                        fmt_duration(f.first_seen),
-                        fmt_duration(f.last_seen)
+                        fmt_time(f.first_seen),
+                        fmt_time(f.last_seen)
                     ))
                     .key("detail-seen")
+                    .w_full()
+                    .wrap()
                     .font(LABEL_01)
                     .color(t.text_secondary),
                 ),
