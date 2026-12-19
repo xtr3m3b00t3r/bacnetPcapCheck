@@ -13,11 +13,11 @@ Source: <https://github.com/carbon-design-system/carbon>
 The compiled CSS is vendored with the remote `@font-face` rules removed. No Carbon icons are
 bundled or used by the GUI.
 
-## IBM Plex (Sans Light, Regular, SemiBold; Mono Regular; Latin1 subset)
+## IBM Plex (Sans Light, Regular, SemiBold; Mono Regular)
 
 Copyright © 2017 IBM Corp., with Reserved Font Name "Plex". Licensed under the SIL Open Font
 License, Version 1.1. <https://openfontlicense.org>
 Source: <https://github.com/IBM/plex>
 
-The HTML report embeds the fonts as base64 woff2 data; the desktop GUI bundles the TrueType files.
-They are not modified.
+The HTML report embeds Latin1-subset woff2 data as base64; the desktop GUI bundles the full
+TrueType Plex faces in `baccheck-gui/assets/`. The bundled files are not modified.

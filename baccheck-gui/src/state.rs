@@ -209,16 +209,11 @@ impl State {
             return;
         };
         self.pending_launch = None;
-        if let Some(token) = self.token.take() {
-            token.cancel();
-        }
-        self.generation = self.generation.wrapping_add(1);
+        self.supersede_run();
         let generation = self.generation;
         let token = CancellationToken::new();
         self.token = Some(token.clone());
         self.analyzing = Some(path.clone());
-        self.error = None;
-        *lock(&self.outcome) = None;
 
         let analyzer = Arc::clone(&self.analyzer);
         let outcome = Arc::clone(&self.outcome);
@@ -247,30 +242,30 @@ impl State {
         if !self.is_analyzing() {
             return;
         }
-        if let Some(token) = self.token.take() {
-            token.cancel();
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.analyzing = None;
-        self.error = None;
-        *lock(&self.outcome) = None;
+        self.supersede_run();
     }
 
     /// Replaces the visible report with a settled one, resetting selection and fencing any
     /// in-flight analysis.
     pub fn show_report(&mut self, report: Report) {
+        self.supersede_run();
+        self.capture_path = None;
+        self.exported_path = None;
+        self.export_error = None;
+        self.report = Some(report);
+        self.selected = self.first_visible();
+    }
+
+    /// Supersedes any in-flight run: cancels its token, advances the generation so its late
+    /// result is discarded as stale, and clears the pending outcome and inline error.
+    fn supersede_run(&mut self) {
         if let Some(token) = self.token.take() {
             token.cancel();
         }
         self.generation = self.generation.wrapping_add(1);
         self.analyzing = None;
         self.error = None;
-        self.capture_path = None;
-        self.exported_path = None;
-        self.export_error = None;
         *lock(&self.outcome) = None;
-        self.report = Some(report);
-        self.selected = self.first_visible();
     }
 
     /// Changes the minimum-severity filter. A still-visible selection is preserved; otherwise
@@ -359,13 +354,15 @@ impl State {
     }
 
     /// Default destination for Export HTML: `<capture-stem>.baccheck.html` beside the capture,
-    /// matching the CLI's naming and location convention.
+    /// matching the CLI's naming and location convention. Relative capture paths are resolved
+    /// against the current directory so the Save dialog opens beside the capture.
     pub fn default_export_path(&self) -> Option<PathBuf> {
         let report = self.report.as_ref()?;
         let capture = match &self.capture_path {
             Some(path) => path.as_path(),
             None => Path::new(report.stats.capture_name.as_str()),
         };
+        let capture = absolute_capture_path(capture);
         let file_stem = capture
             .file_stem()
             .unwrap_or(capture.as_os_str())
@@ -413,6 +410,18 @@ impl State {
 
     pub(crate) fn set_export_error(&mut self, message: impl Into<String>) {
         self.export_error = Some(message.into());
+    }
+}
+
+/// Resolves a capture path against the current directory when it is relative, so the Save dialog
+/// default opens beside the capture even when the path was given as `site.pcap` or `captures/site.pcap`.
+fn absolute_capture_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    match std::env::current_dir() {
+        Ok(current) => current.join(path),
+        Err(_) => path.to_path_buf(),
     }
 }
 

@@ -99,7 +99,12 @@ pub fn analyse_capture_cancellable(
 }
 
 fn analyse(path: &Path, token: Option<&CancellationToken>) -> Result<Report, AnalysisError> {
-    let cancelled = || token.is_some_and(CancellationToken::is_cancelled);
+    analyse_with(path, || token.is_some_and(CancellationToken::is_cancelled))
+}
+
+/// Core of the analysis seam with an explicit cancellation predicate, so tests can stop at each
+/// cooperative check boundary deterministically without thread timing.
+fn analyse_with(path: &Path, mut cancelled: impl FnMut() -> bool) -> Result<Report, AnalysisError> {
     if cancelled() {
         return Err(AnalysisError::Cancelled);
     }
@@ -148,4 +153,71 @@ fn analyse(path: &Path, token: Option<&CancellationToken>) -> Result<Report, Ana
         return Err(AnalysisError::Cancelled);
     }
     Ok(Report::build(stats, findings))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    fn sample_capture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join(baccheck_synth::SAMPLE_CAPTURE_NAME);
+        std::fs::write(&path, baccheck_synth::sample_capture()).expect("write sample capture");
+        (dir, path)
+    }
+
+    fn total_checks(path: &Path) -> usize {
+        let checks = Cell::new(0usize);
+        analyse_with(path, || {
+            checks.set(checks.get() + 1);
+            false
+        })
+        .expect("uncancelled analysis succeeds");
+        checks.get()
+    }
+
+    #[test]
+    fn cancelling_at_any_cooperative_check_stops_with_cancelled() {
+        let (_dir, path) = sample_capture();
+        let checks = total_checks(&path);
+        assert!(
+            checks >= 6,
+            "sample capture exercises start, per-packet, and post-detect checks"
+        );
+
+        for stop_at in 1..=checks {
+            let seen = Cell::new(0usize);
+            let result = analyse_with(&path, || {
+                seen.set(seen.get() + 1);
+                seen.get() >= stop_at
+            });
+            assert!(
+                matches!(result, Err(AnalysisError::Cancelled)),
+                "cancellation at check {stop_at} of {checks} reports Cancelled"
+            );
+            assert_eq!(seen.get(), stop_at, "run stops at the cancel boundary");
+        }
+    }
+
+    #[test]
+    fn cancelling_after_the_final_detection_check_discards_the_report() {
+        let (_dir, path) = sample_capture();
+        let checks = total_checks(&path);
+        let seen = Cell::new(0usize);
+        let result = analyse_with(&path, || {
+            seen.set(seen.get() + 1);
+            seen.get() >= checks
+        });
+        assert_eq!(seen.get(), checks);
+        assert!(matches!(result, Err(AnalysisError::Cancelled)));
+    }
+
+    #[test]
+    fn cancelling_before_opening_a_missing_capture_never_reports_a_read_error() {
+        let result = analyse_with(Path::new("missing-capture-does-not-exist.pcap"), || true);
+        assert!(matches!(result, Err(AnalysisError::Cancelled)));
+    }
 }

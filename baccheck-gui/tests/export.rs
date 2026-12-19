@@ -4,126 +4,15 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
-use baccheck_core::report::{render_html, Report, Severity};
-use baccheck_gui::{build_app, AnalysisError, CancellationToken, State};
-use rune::{
-    ElementInfo, Env, FileDialogKind, Key, KeyEvent, Mods, PathAction, PathRequest, Runtime,
+use baccheck_core::report::{render_html, Severity};
+use baccheck_gui::State;
+use common::{
+    any_text_contains, directory_entries, element, gated_analyzer, has_text, pump_until,
+    report_runtime, runtime, text_of, TempDir,
 };
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "baccheck-gui-export-{label}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).expect("create temp export dir");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.path).ok();
-    }
-}
-
-fn runtime(state: State, dark: bool) -> Runtime<State> {
-    let mut rt = build_app(state).headless_runtime((1280.0, 860.0), Env::new(dark, 1.0));
-    rt.frame(0.0);
-    rt
-}
-
-fn report_runtime(dark: bool) -> Runtime<State> {
-    let mut state = State::new();
-    state.show_report(common::report());
-    runtime(state, dark)
-}
-
-fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("missing element with key {key:?}"))
-}
-
-fn text_of(rt: &Runtime<State>, key: &str) -> String {
-    element(rt, key)
-        .text
-        .unwrap_or_else(|| panic!("element {key:?} has no text"))
-}
-
-fn has_text(rt: &Runtime<State>, expected: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
-}
-
-fn any_text_contains(rt: &Runtime<State>, needle: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(needle)))
-}
-
-fn pump_until(rt: &mut Runtime<State>, mut ready: impl FnMut(&State) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        rt.frame(1.0 / 60.0);
-        if ready(&rt.state) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for background analysis"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn gated_analyzer() -> (mpsc::Sender<Report>, baccheck_gui::Analyzer) {
-    let (tx, rx) = mpsc::channel::<Report>();
-    let rx = Arc::new(Mutex::new(rx));
-    let analyzer: baccheck_gui::Analyzer = Arc::new(
-        move |_path: &Path, _token: &CancellationToken| -> Result<Report, AnalysisError> {
-            let report = rx
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .recv()
-                .map_err(|err| AnalysisError::Failed(err.to_string()))?;
-            Ok(report)
-        },
-    );
-    (tx, analyzer)
-}
-
-fn directory_entries(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .expect("read temp dir")
-        .map(|entry| {
-            entry
-                .expect("temp dir entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
+use rune::{ElementInfo, FileDialogKind, Key, KeyEvent, Mods, PathAction, PathRequest, Runtime};
 
 fn export_button(rt: &Runtime<State>) -> ElementInfo {
     rt.find_by_role("button", "Export HTML")
@@ -246,6 +135,38 @@ fn export_dialog_defaults_beside_capture_and_success_shows_path_and_explicit_ope
             action: PathAction::Open,
         }]
     );
+}
+
+#[test]
+fn export_dialog_resolves_relative_capture_directory_to_absolute() {
+    for (capture, expected_suffix) in [
+        ("site-week34.pcap", None),
+        ("captures/site-week34.pcap", Some("captures")),
+    ] {
+        let (release, analyzer) = gated_analyzer();
+        let state = State::with_analyzer(Some(PathBuf::from(capture)), analyzer);
+        let mut rt = runtime(state, false);
+        release.send(common::report()).expect("release report");
+        pump_until(&mut rt, |state| state.report().is_some());
+
+        rt.click_by_role("button", "Export HTML");
+        let (kind, options) = rt.file_dialog().expect("native Save dialog requested");
+        assert_eq!(kind, FileDialogKind::Save);
+        let mut expected_dir = std::env::current_dir().expect("current dir");
+        if let Some(suffix) = expected_suffix {
+            expected_dir = expected_dir.join(suffix);
+        }
+        assert!(expected_dir.is_absolute());
+        assert_eq!(
+            options.directory.as_deref(),
+            Some(expected_dir.as_path()),
+            "save dialog resolves relative capture {capture:?} beside the capture"
+        );
+        assert_eq!(
+            options.file_name.as_deref(),
+            Some("site-week34.baccheck.html")
+        );
+    }
 }
 
 #[test]

@@ -7,40 +7,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use baccheck_core::report::{Report, Severity};
-use baccheck_gui::{build_app, AnalysisError, CancellationToken, SeverityFilter, State};
+use baccheck_gui::{AnalysisError, CancellationToken, SeverityFilter, State};
+use common::{element, has_text, report_runtime, runtime, text_of};
 use rune::a11y::{Role, Toggled};
-use rune::{ElementInfo, Env, FileDialogKind, Key, KeyEvent, Mods, Runtime};
-
-fn runtime(state: State) -> Runtime<State> {
-    let mut rt = build_app(state).headless_runtime((1280.0, 860.0), Env::new(false, 1.0));
-    rt.frame(0.0);
-    rt
-}
-
-fn report_runtime() -> Runtime<State> {
-    let mut state = State::new();
-    state.show_report(common::report());
-    runtime(state)
-}
-
-fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-        .unwrap_or_else(|| panic!("missing element with key {key:?}"))
-}
-
-fn text_of(rt: &Runtime<State>, key: &str) -> String {
-    element(rt, key)
-        .text
-        .unwrap_or_else(|| panic!("element {key:?} has no text"))
-}
-
-fn has_text(rt: &Runtime<State>, expected: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
-}
+use rune::{FileDialogKind, Key, KeyEvent, Mods, Runtime};
 
 fn option_keys(rt: &Runtime<State>) -> Vec<String> {
     rt.elements()
@@ -116,7 +86,7 @@ fn severity_filter_labels_and_export_minimum_are_explicit() {
 
 #[test]
 fn filter_offers_four_options_and_hides_rows_below_threshold_in_both_panes() {
-    let mut rt = report_runtime();
+    let mut rt = report_runtime(false);
     let report_before = rt.state.report().expect("fixture report").clone();
 
     let group = rt
@@ -203,7 +173,7 @@ fn filter_offers_four_options_and_hides_rows_below_threshold_in_both_panes() {
 
 #[test]
 fn filter_change_preserves_visible_selection_and_falls_back_to_first_visible() {
-    let mut rt = report_runtime();
+    let mut rt = report_runtime(false);
 
     rt.click("finding-2");
     assert_eq!(
@@ -256,7 +226,9 @@ fn filter_change_preserves_visible_selection_and_falls_back_to_first_visible() {
     assert_eq!(node("finding-1").role(), Role::ListBoxOption);
     assert_eq!(
         node("finding-1").label(),
-        Some("Select finding Broadcast / Who-Is storm")
+        Some(
+            "Select finding HIGH: Broadcast / Who-Is storm, 214 occurrences, Device 12 @ 10.20.4.3:47808 +1 more"
+        )
     );
     assert_eq!(node("finding-1").is_selected(), Some(true));
     assert_eq!(node("finding-0").is_selected(), Some(false));
@@ -277,7 +249,7 @@ fn empty_filter_state_is_shown_in_both_panes_and_recovers() {
 
     let mut state = State::new();
     state.show_report(low_only);
-    let mut rt = runtime(state);
+    let mut rt = runtime(state, false);
 
     assert_eq!(option_keys(&rt), vec!["finding-0", "finding-1"]);
     assert_eq!(text_of(&rt, "detail-issue-name"), "Incomplete BDT on BBMD");
@@ -320,7 +292,7 @@ fn controls_are_keyboard_operable_with_accessible_roles_labels_and_selection() {
             },
         ),
     );
-    let mut rt = runtime(unused);
+    let mut rt = runtime(unused, false);
 
     let open = rt
         .find_by_role("button", "Open capture")
@@ -354,7 +326,7 @@ fn controls_are_keyboard_operable_with_accessible_roles_labels_and_selection() {
     rt.resolve_file_dialog(None).expect("dialog open");
     rt.frame(0.0);
 
-    let mut rt = report_runtime();
+    let mut rt = report_runtime(false);
     let group = rt
         .find_by_role("radiogroup", "Minimum severity filter")
         .expect("filter radiogroup");
@@ -426,18 +398,27 @@ fn controls_are_keyboard_operable_with_accessible_roles_labels_and_selection() {
     assert_eq!(list.accessible_name.as_deref(), Some("Findings"));
 
     let row = rt
-        .find_by_role("option", "Select finding Unresponsive device")
+        .find_by_role(
+            "option",
+            "Select finding MEDIUM: Unresponsive device, 12 occurrences, Device 310 @ 10.20.5.23:47808",
+        )
         .expect("finding row option");
     assert_eq!(row.role, "option");
     assert!(row.focusable);
 
-    rt.focus_by_role("option", "Select finding Unresponsive device");
+    rt.focus_by_role(
+        "option",
+        "Select finding MEDIUM: Unresponsive device, 12 occurrences, Device 310 @ 10.20.5.23:47808",
+    );
     assert_eq!(focused_key(&rt).as_deref(), Some("finding-3"));
     press_key(&mut rt, Key::Enter);
     assert_eq!(rt.state.selected_index(), Some(3));
     assert_eq!(text_of(&rt, "detail-issue-name"), "Unresponsive device");
 
-    rt.focus_by_role("option", "Select finding Routing rejection");
+    rt.focus_by_role(
+        "option",
+        "Select finding MEDIUM: Routing rejection, 6 occurrences, Device 44 @ 10.20.4.9:47808",
+    );
     press_key(&mut rt, Key::Text(" ".into()));
     assert_eq!(rt.state.selected_index(), Some(6));
     assert_eq!(text_of(&rt, "detail-issue-name"), "Routing rejection");
@@ -463,7 +444,9 @@ fn controls_are_keyboard_operable_with_accessible_roles_labels_and_selection() {
     assert_eq!(node("finding-7").role(), Role::ListBoxOption);
     assert_eq!(
         node("finding-7").label(),
-        Some("Select finding Confirmed-service retransmission")
+        Some(
+            "Select finding MEDIUM: Confirmed-service retransmission, 23 occurrences, Device 44 @ 10.20.4.9:47808 +1 more"
+        )
     );
     assert_eq!(node("finding-7").is_selected(), Some(true));
     assert_eq!(node("finding-6").is_selected(), Some(false));

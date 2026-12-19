@@ -1,12 +1,21 @@
 //! Realistic fixture report: all ten issue categories, every severity level, devices, evidence,
-//! remediation, and an unhealthy capture so the health warning is exercised.
+//! remediation, and an unhealthy capture so the health warning is exercised. Also holds the
+//! headless runtime, element-tree, pump, analyzer, and temp-directory helpers shared by the GUI
+//! integration test crates.
+
+#![allow(dead_code)] // each test crate uses a different subset
 
 use std::net::IpAddr;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use baccheck_core::report::{
     CaptureStats, DeviceRef, Evidence, Finding, IssueId, Report, Severity,
 };
+use baccheck_gui::{build_app, AnalysisError, CancellationToken, State};
+use rune::{ElementInfo, Env, Runtime};
 
 fn dev(instance: Option<u32>, ip: &str) -> DeviceRef {
     DeviceRef {
@@ -144,4 +153,114 @@ pub fn report() -> Report {
     ];
 
     Report::build(stats, findings)
+}
+
+pub fn runtime(state: State, dark: bool) -> Runtime<State> {
+    let mut rt = build_app(state).headless_runtime((1280.0, 860.0), Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+pub fn report_runtime(dark: bool) -> Runtime<State> {
+    let mut state = State::new();
+    state.show_report(report());
+    runtime(state, dark)
+}
+
+pub fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("missing element with key {key:?}"))
+}
+
+pub fn text_of(rt: &Runtime<State>, key: &str) -> String {
+    element(rt, key)
+        .text
+        .unwrap_or_else(|| panic!("element {key:?} has no text"))
+}
+
+pub fn has_text(rt: &Runtime<State>, expected: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+}
+
+pub fn any_text_contains(rt: &Runtime<State>, needle: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(needle)))
+}
+
+pub fn pump_until(rt: &mut Runtime<State>, mut ready: impl FnMut(&State) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        rt.frame(1.0 / 60.0);
+        if ready(&rt.state) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for background analysis"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub fn gated_analyzer() -> (mpsc::Sender<Report>, baccheck_gui::Analyzer) {
+    let (tx, rx) = mpsc::channel::<Report>();
+    let rx = Arc::new(Mutex::new(rx));
+    let analyzer: baccheck_gui::Analyzer = Arc::new(
+        move |_path: &Path, _token: &CancellationToken| -> Result<Report, AnalysisError> {
+            let report = rx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .recv()
+                .map_err(|err| AnalysisError::Failed(err.to_string()))?;
+            Ok(report)
+        },
+    );
+    (tx, analyzer)
+}
+
+pub fn directory_entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read temp dir")
+        .map(|entry| {
+            entry
+                .expect("temp dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+pub struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    pub fn new(label: &str) -> Self {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "baccheck-gui-{label}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.path).ok();
+    }
 }
