@@ -11,3 +11,4 @@ pcap-file = "2.0.0"
 
 [dev-dependencies]
 tempfile = "3"
+baccheck-synth = { path = "../synth" }

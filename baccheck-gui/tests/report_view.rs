@@ -4,12 +4,13 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use baccheck_core::report::Report;
 use baccheck_gui::carbon::T;
-use baccheck_gui::{build_app, State};
+use baccheck_gui::{build_app, AnalysisError, CancellationToken, State};
 use rune::{ElementInfo, Env, FileDialogKind, Runtime};
 
 fn runtime(state: State, dark: bool) -> Runtime<State> {
@@ -55,15 +56,16 @@ fn pump_until(rt: &mut Runtime<State>, mut ready: impl FnMut(&State) -> bool) {
 fn gated_analyzer() -> (mpsc::Sender<Report>, baccheck_gui::Analyzer) {
     let (tx, rx) = mpsc::channel::<Report>();
     let rx = Arc::new(Mutex::new(rx));
-    let analyzer: baccheck_gui::Analyzer =
-        Arc::new(move |_path: &Path| -> Result<Report, String> {
+    let analyzer: baccheck_gui::Analyzer = Arc::new(
+        move |_path: &Path, _token: &CancellationToken| -> Result<Report, AnalysisError> {
             let report = rx
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .recv()
-                .map_err(|err| err.to_string())?;
+                .map_err(|err| AnalysisError::Failed(err.to_string()))?;
             Ok(report)
-        });
+        },
+    );
     (tx, analyzer)
 }
 
@@ -133,6 +135,17 @@ fn open_capture_dialog_filters_pcap_formats_and_analysis_runs_off_thread() {
         .find_by_role("progressbar", "Analysing hero-site-week34.pcap")
         .expect("indeterminate busy progressbar");
     assert!(progress.busy);
+    let cancel = rt
+        .find_by_role("button", "Cancel")
+        .expect("Cancel action during analysis");
+    assert!(cancel.focusable);
+    assert!(
+        rt.elements()
+            .iter()
+            .filter_map(|element| element.text.as_deref())
+            .all(|text| !text.contains('%')),
+        "busy state must not show a numeric progress percentage"
+    );
     assert!(rt.state.is_analyzing());
 
     release
@@ -146,7 +159,12 @@ fn open_capture_dialog_filters_pcap_formats_and_analysis_runs_off_thread() {
 
 #[test]
 fn cancelling_file_dialog_leaves_empty_state_unchanged() {
-    let state = State::with_analyzer(None, Arc::new(|_path: &Path| Err("unused".to_string())));
+    let state = State::with_analyzer(
+        None,
+        Arc::new(|_path: &Path, _token: &CancellationToken| {
+            Err(AnalysisError::Failed("unused".to_string()))
+        }),
+    );
     let mut rt = runtime(state, false);
 
     rt.click_by_role("button", "Open capture");
@@ -407,33 +425,197 @@ fn appearance_follows_system_dark_live() {
 }
 
 #[test]
+fn cancelling_analysis_returns_to_empty_state_and_ignores_late_result() {
+    let token_slot: Arc<Mutex<Option<CancellationToken>>> = Arc::new(Mutex::new(None));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (release, rx) = mpsc::channel::<Report>();
+    let rx = Arc::new(Mutex::new(rx));
+    let analyzer: baccheck_gui::Analyzer = {
+        let token_slot = Arc::clone(&token_slot);
+        let finished = Arc::clone(&finished);
+        Arc::new(
+            move |_path: &Path, token: &CancellationToken| -> Result<Report, AnalysisError> {
+                *token_slot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token.clone());
+                let received = rx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .recv();
+                finished.store(true, Ordering::Release);
+                received.map_err(|err| AnalysisError::Failed(err.to_string()))
+            },
+        )
+    };
+    let state = State::with_analyzer(Some(PathBuf::from("/captures/site-week34.pcap")), analyzer);
+    let mut rt = runtime(state, false);
+    assert!(rt.state.is_analyzing());
+    assert_eq!(text_of(&rt, "busy-title"), "Analysing site-week34.pcap…");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if token_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "analyzer did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    rt.click_by_role("button", "Cancel");
+    rt.frame(1.0 / 60.0);
+
+    assert!(!rt.state.is_analyzing());
+    assert!(rt.state.report().is_none());
+    assert!(rt.state.error().is_none());
+    assert!(has_text(&rt, "Open a BACnet/IP capture"));
+    assert!(rt
+        .elements()
+        .iter()
+        .all(|element| element.exiting || element.key.as_deref() != Some("busy-title")));
+    let token = token_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .expect("analyzer received its token");
+    assert!(token.is_cancelled());
+
+    release.send(common::report()).expect("release late result");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !finished.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "analyzer did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(rt.state.report().is_none());
+    assert!(!rt.state.is_analyzing());
+    assert!(rt.state.error().is_none());
+    assert!(has_text(&rt, "Open a BACnet/IP capture"));
+}
+
+#[test]
+fn cancelling_analysis_restores_previous_report_and_selection() {
+    let (release, analyzer) = gated_analyzer();
+    let mut state = State::with_analyzer(None, analyzer);
+    state.show_report(common::report());
+    state.select(2);
+    let mut rt = runtime(state, false);
+    let selected_name = text_of(&rt, "detail-issue-name");
+    assert_eq!(rt.state.selected_index(), Some(2));
+
+    rt.update(|state, _| state.open_capture("new.pcap"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.is_analyzing());
+    assert_eq!(text_of(&rt, "busy-title"), "Analysing new.pcap…");
+    assert!(rt.find_by_role("button", "Cancel").is_ok());
+    assert_eq!(text_of(&rt, "detail-issue-name"), selected_name);
+
+    rt.click_by_role("button", "Cancel");
+    rt.frame(1.0 / 60.0);
+
+    assert!(!rt.state.is_analyzing());
+    assert_eq!(rt.state.selected_index(), Some(2));
+    assert_eq!(
+        rt.state
+            .report()
+            .expect("previous report remains")
+            .stats
+            .capture_name,
+        "hero-site-week34.pcap"
+    );
+    assert_eq!(text_of(&rt, "detail-issue-name"), selected_name);
+    assert_eq!(text_of(&rt, "header-capture-name"), "hero-site-week34.pcap");
+    assert!(rt.find_by_role("button", "Cancel").is_err());
+    assert!(rt
+        .elements()
+        .iter()
+        .all(|element| element.exiting || element.key.as_deref() != Some("busy-title")));
+
+    let mut late = common::report();
+    late.stats.capture_name = "new.pcap".to_string();
+    release.send(late).expect("release late result");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(
+        rt.state
+            .report()
+            .expect("previous report remains")
+            .stats
+            .capture_name,
+        "hero-site-week34.pcap"
+    );
+    assert_eq!(rt.state.selected_index(), Some(2));
+    assert_eq!(text_of(&rt, "detail-issue-name"), selected_name);
+}
+
+#[test]
 fn stale_analysis_result_cannot_replace_the_current_capture() {
     let (release_first, first_rx) = mpsc::channel::<Report>();
     let (release_second, second_rx) = mpsc::channel::<Report>();
     let first_rx = Arc::new(Mutex::new(first_rx));
     let second_rx = Arc::new(Mutex::new(second_rx));
-    let analyzer: baccheck_gui::Analyzer = Arc::new(move |path: &Path| {
-        let rx = if path == Path::new("first.pcap") {
-            Arc::clone(&first_rx)
-        } else {
-            Arc::clone(&second_rx)
-        };
-        let report = rx
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .recv()
-            .map_err(|err| err.to_string())?;
-        Ok(report)
-    });
+    let first_token: Arc<Mutex<Option<CancellationToken>>> = Arc::new(Mutex::new(None));
+    let analyzer: baccheck_gui::Analyzer = {
+        let first_token = Arc::clone(&first_token);
+        Arc::new(
+            move |path: &Path, token: &CancellationToken| -> Result<Report, AnalysisError> {
+                let rx = if path == Path::new("first.pcap") {
+                    *first_token
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token.clone());
+                    Arc::clone(&first_rx)
+                } else {
+                    Arc::clone(&second_rx)
+                };
+                let report = rx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .recv()
+                    .map_err(|err| AnalysisError::Failed(err.to_string()))?;
+                Ok(report)
+            },
+        )
+    };
     let mut rt = runtime(State::with_analyzer(None, analyzer), false);
 
     rt.update(|state, _| state.open_capture("first.pcap"));
     rt.frame(1.0 / 60.0);
     assert_eq!(text_of(&rt, "busy-title"), "Analysing first.pcap…");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if first_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "first analyzer did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 
     rt.update(|state, _| state.open_capture("second.pcap"));
     rt.frame(1.0 / 60.0);
     assert_eq!(text_of(&rt, "busy-title"), "Analysing second.pcap…");
+    assert!(
+        first_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .expect("first analyzer token")
+            .is_cancelled(),
+        "starting a newer import cancels the superseded run cooperatively"
+    );
 
     let mut second = common::report();
     second.stats.capture_name = "second.pcap".to_string();

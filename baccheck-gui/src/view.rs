@@ -40,12 +40,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 #[derive(Clone, Copy)]
 enum ButtonKind {
     Primary,
+    Secondary,
     Ghost,
 }
 
 fn button(label: &str, kind: ButtonKind, t: T) -> El {
     let (fill, ink, border) = match kind {
         ButtonKind::Primary => (Some(t.button_primary), t.text_on_color, None),
+        ButtonKind::Secondary => (Some(t.button_secondary), t.text_on_color, None),
         ButtonKind::Ghost => (None, t.shell_text, Some(t.shell_border)),
     };
     let mut b = row()
@@ -70,6 +72,12 @@ fn open_capture_button(key: &'static str, kind: ButtonKind, t: T) -> El {
     button("Open capture", kind, t)
         .key(key)
         .on_press(|_s: &mut State, tx: &mut Tx| open_capture_dialog(tx))
+}
+
+fn cancel_button(t: T) -> El {
+    button("Cancel", ButtonKind::Secondary, t)
+        .key("cancel-analysis")
+        .on_press(|s: &mut State, _tx: &mut Tx| s.cancel_analysis())
 }
 
 fn open_capture_dialog(tx: &mut Tx) {
@@ -176,7 +184,8 @@ fn busy_view(s: &State, t: T) -> El {
                         .wrap()
                         .font(BODY_01)
                         .color(t.text_secondary),
-                ),
+                )
+                .child(cancel_button(t)),
         )
 }
 
@@ -275,6 +284,7 @@ fn busy_strip(path: &Path, t: T) -> El {
                 .font(BODY_01)
                 .color(t.text_primary),
         )
+        .child(cancel_button(t))
 }
 
 fn error_strip(message: &str, t: T) -> El {

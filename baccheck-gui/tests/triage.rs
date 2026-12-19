@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use baccheck_core::report::{Report, Severity};
-use baccheck_gui::{build_app, SeverityFilter, State};
+use baccheck_gui::{build_app, AnalysisError, CancellationToken, SeverityFilter, State};
 use rune::a11y::{Role, Toggled};
 use rune::{ElementInfo, Env, FileDialogKind, Key, KeyEvent, Mods, Runtime};
 
@@ -314,7 +314,11 @@ fn empty_filter_state_is_shown_in_both_panes_and_recovers() {
 fn controls_are_keyboard_operable_with_accessible_roles_labels_and_selection() {
     let unused = State::with_analyzer(
         None,
-        Arc::new(|_path: &Path| -> Result<Report, String> { Err("unused".to_string()) }),
+        Arc::new(
+            |_path: &Path, _token: &CancellationToken| -> Result<Report, AnalysisError> {
+                Err(AnalysisError::Failed("unused".to_string()))
+            },
+        ),
     );
     let mut rt = runtime(unused);
 
