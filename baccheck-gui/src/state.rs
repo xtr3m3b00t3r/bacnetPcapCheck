@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use baccheck_core::report::{Finding, Report, Severity};
+use baccheck_core::report::{render_html, Finding, Report, Severity};
 use baccheck_core::CancellationToken;
 use rune::{Tx, Waker};
 
@@ -97,8 +97,11 @@ pub struct State {
     filter: SeverityFilter,
     selected: Option<usize>,
     analyzing: Option<PathBuf>,
+    capture_path: Option<PathBuf>,
     token: Option<CancellationToken>,
     error: Option<String>,
+    exported_path: Option<PathBuf>,
+    export_error: Option<String>,
     generation: u64,
     outcome: Arc<Mutex<Option<AnalysisOutcome>>>,
     waker: Option<Waker>,
@@ -132,8 +135,11 @@ impl State {
             filter: SeverityFilter::All,
             selected: None,
             analyzing: None,
+            capture_path: None,
             token: None,
             error: None,
+            exported_path: None,
+            export_error: None,
             generation: 0,
             outcome: Arc::new(Mutex::new(None)),
             waker: None,
@@ -161,13 +167,16 @@ impl State {
         if outcome.generation != self.generation {
             return false;
         }
-        self.analyzing = None;
+        let analyzed_path = self.analyzing.take();
         self.token = None;
         match outcome.result {
             Ok(report) => {
                 self.report = Some(report);
+                self.capture_path = analyzed_path;
                 self.selected = self.first_visible();
                 self.error = None;
+                self.exported_path = None;
+                self.export_error = None;
             }
             Err(AnalysisError::Cancelled) => {
                 self.error = None;
@@ -256,6 +265,9 @@ impl State {
         self.generation = self.generation.wrapping_add(1);
         self.analyzing = None;
         self.error = None;
+        self.capture_path = None;
+        self.exported_path = None;
+        self.export_error = None;
         *lock(&self.outcome) = None;
         self.report = Some(report);
         self.selected = self.first_visible();
@@ -341,8 +353,66 @@ impl State {
         self.error.as_deref()
     }
 
+    /// Whether an HTML export can start: a report is loaded and no analysis is running.
+    pub fn can_export(&self) -> bool {
+        self.report.is_some() && !self.is_analyzing()
+    }
+
+    /// Default destination for Export HTML: `<capture-stem>.baccheck.html` beside the capture,
+    /// matching the CLI's naming and location convention.
+    pub fn default_export_path(&self) -> Option<PathBuf> {
+        let report = self.report.as_ref()?;
+        let capture = match &self.capture_path {
+            Some(path) => path.as_path(),
+            None => Path::new(report.stats.capture_name.as_str()),
+        };
+        let file_stem = capture
+            .file_stem()
+            .unwrap_or(capture.as_os_str())
+            .to_string_lossy();
+        Some(capture.with_file_name(format!("{file_stem}.baccheck.html")))
+    }
+
+    /// Writes the HTML report for the active report and minimum-severity filter to `path`.
+    /// Records the written path or a write error; never opens the file. Does nothing when no
+    /// report is loaded or analysis is running.
+    pub fn export_html(&mut self, path: &Path) {
+        if !self.can_export() {
+            return;
+        }
+        let Some(report) = self.report.as_ref() else {
+            return;
+        };
+        let html = render_html(report, self.filter.minimum());
+        match std::fs::write(path, html) {
+            Ok(()) => {
+                self.exported_path = Some(path.to_path_buf());
+                self.export_error = None;
+            }
+            Err(err) => {
+                self.exported_path = None;
+                self.export_error = Some(format!(
+                    "Could not write the report to {}. {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    pub fn exported_path(&self) -> Option<&Path> {
+        self.exported_path.as_deref()
+    }
+
+    pub fn export_error(&self) -> Option<&str> {
+        self.export_error.as_deref()
+    }
+
     pub(crate) fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
+    }
+
+    pub(crate) fn set_export_error(&mut self, message: impl Into<String>) {
+        self.export_error = Some(message.into());
     }
 }
 

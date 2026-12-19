@@ -115,6 +115,44 @@ fn open_capture_dialog(tx: &mut Tx) {
     );
 }
 
+fn export_html_button(s: &State, t: T) -> El {
+    button("Export HTML", ButtonKind::Ghost, t)
+        .key("export-html")
+        .disabled(!s.can_export())
+        .on_press(|s: &mut State, tx: &mut Tx| open_export_dialog(s, tx))
+}
+
+fn open_export_dialog(s: &mut State, tx: &mut Tx) {
+    if !s.can_export() {
+        return;
+    }
+    let default = s.default_export_path();
+    let directory = default
+        .as_ref()
+        .and_then(|path| path.parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let file_name = default
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let options = FileDialogOptions {
+        title: "Export HTML".into(),
+        directory,
+        file_name,
+        ..FileDialogOptions::default()
+    }
+    .filter("HTML", &["html"]);
+    tx.save_file(
+        options,
+        |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
+            Ok(Some(path)) => s.export_html(&path),
+            Ok(None) => {}
+            Err(err) => s.set_export_error(format!("Could not open the save dialog. {err}")),
+        },
+    );
+}
+
 fn shell_header(s: &State, t: T) -> El {
     let mut right = row().items_center().gap(12.0);
     if let Some(report) = s.report() {
@@ -139,6 +177,7 @@ fn shell_header(s: &State, t: T) -> El {
             t,
         ));
     }
+    right = right.child(export_html_button(s, t));
     row()
         .key("shell-header")
         .w_full()
@@ -308,6 +347,65 @@ fn error_strip(message: &str, t: T) -> El {
         .child(error_callout(message, t))
 }
 
+fn export_error_strip(message: &str, t: T) -> El {
+    row().w_full().px(24.0).pt(12.0).child(
+        carbon::callout("Export error", message.to_string(), t.support_error, t)
+            .key("export-error")
+            .role("alert"),
+    )
+}
+
+fn export_success_strip(path: &Path, t: T) -> El {
+    row().w_full().px(24.0).pt(12.0).child(
+        row()
+            .key("export-success")
+            .w_full()
+            .fill(t.layer01)
+            .border_sides([0.0, 0.0, 0.0, 4.0], t.support_success)
+            .px(16.0)
+            .py(12.0)
+            .items_center()
+            .gap(16.0)
+            .role("status")
+            .label("Report exported")
+            .child(
+                col()
+                    .grow(1.0)
+                    .gap(2.0)
+                    .child(
+                        text("Report exported")
+                            .font(BODY_01_MED)
+                            .color(t.text_primary),
+                    )
+                    .child(
+                        text(format!("Report written to {}", path.display()))
+                            .key("export-path")
+                            .w_full()
+                            .wrap()
+                            .font(BODY_01)
+                            .color(t.text_primary),
+                    ),
+            )
+            .child(open_in_browser_button(t)),
+    )
+}
+
+fn open_in_browser_button(t: T) -> El {
+    button("Open in browser", ButtonKind::Secondary, t)
+        .key("open-in-browser")
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            let Some(path) = s.exported_path().map(Path::to_path_buf) else {
+                return;
+            };
+            if let Err(err) = tx.open_path(&path) {
+                s.set_export_error(format!(
+                    "Could not open {} in the default browser. {err}",
+                    path.display()
+                ));
+            }
+        })
+}
+
 fn report_view(s: &State, report: &Report, t: T) -> El {
     let mut body = col().key("report-view").w_full().grow(1.0).min_h(0.0);
     if let Some(path) = s.analyzing_path() {
@@ -315,6 +413,12 @@ fn report_view(s: &State, report: &Report, t: T) -> El {
     }
     if let Some(error) = s.error() {
         body = body.child(error_strip(error, t));
+    }
+    if let Some(error) = s.export_error() {
+        body = body.child(export_error_strip(error, t));
+    }
+    if let Some(path) = s.exported_path() {
+        body = body.child(export_success_strip(path, t));
     }
     body.child(report_summary(s, report, t))
         .child(report_split(s, report, t))
