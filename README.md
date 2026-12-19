@@ -2,9 +2,29 @@
 
 BACcheck reads a BACnet/IP capture (pcap/pcapng), decodes it, and detects the top ~10
 network problems a field engineer needs to fix — delivered as a field-engineer-facing
-HTML report with prescriptive remediation steps. An interactive TUI is planned for v2.
+HTML report with prescriptive remediation steps. The native desktop app, `baccheck-gui`,
+opens one capture and presents the report view directly; it supersedes the previously
+planned TUI.
 
 Design decisions are tracked on the [wayfinder map](https://github.com/xtr3m3b00t3r/bacnetPcapCheck/issues/15).
+
+## Desktop GUI
+
+`baccheck-gui` is a native Rune + Carbon report viewer for Linux and Windows. Launch it
+with no arguments to get the drop zone and **Open capture** action, or pass a capture path
+to start analysis immediately:
+
+```sh
+cargo run -p baccheck-gui
+cargo run -p baccheck-gui -- path/to/capture.pcap
+```
+
+The app analyses captures off the UI thread, follows the system light/dark appearance,
+and makes no outbound network calls. For a release binary:
+
+```sh
+cargo build --release -p baccheck-gui
+```
 
 ## Licence
 

@@ -1,0 +1,14 @@
+[package]
+name = "baccheck-gui"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[[bin]]
+name = "baccheck-gui"
+path = "src/main.rs"
+
+[dependencies]
+baccheck-core = { path = "../baccheck-core" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fd7aa097b05b9a5860ba29aa591cffbfd06b4599", features = ["native-file-dialog"] }
