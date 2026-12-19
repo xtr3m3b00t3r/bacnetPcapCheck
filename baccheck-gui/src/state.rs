@@ -13,6 +13,9 @@ use baccheck_core::report::{Finding, Report, Severity};
 use baccheck_core::CancellationToken;
 use rune::{Tx, Waker};
 
+/// Capture file extensions accepted by every import entry point (picker, OS drop, path argument).
+pub const CAPTURE_EXTENSIONS: &[&str] = &["pcap", "pcapng"];
+
 /// Why an analysis run did not produce a [`Report`].
 #[derive(Debug)]
 pub enum AnalysisError {
@@ -178,9 +181,20 @@ impl State {
 
     /// Native import entry point: begins analysing `path` off the UI thread. The current report
     /// and selection stay on screen until the new report arrives or an error is reported. A run
-    /// already in flight is cancelled cooperatively and fenced off as stale.
+    /// already in flight is cancelled cooperatively and fenced off as stale. Unsupported file
+    /// extensions are rejected inline without starting analysis.
     pub fn open_capture(&mut self, path: impl Into<PathBuf>) {
         let path = path.into();
+        if !is_capture_path(&path) {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            self.set_error(format!(
+                "Unsupported file “{name}”. BACcheck opens .pcap and .pcapng captures."
+            ));
+            return;
+        }
         let Some(waker) = self.waker.clone() else {
             self.pending_launch = Some(path);
             return;
@@ -330,6 +344,16 @@ impl State {
     pub(crate) fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
     }
+}
+
+fn is_capture_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            CAPTURE_EXTENSIONS
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        })
 }
 
 fn analyse_path(path: &Path, token: &CancellationToken) -> Result<Report, AnalysisError> {

@@ -14,7 +14,7 @@ use crate::carbon::{
     self, BODY_01, BODY_01_MED, BODY_02, BODY_COMPACT, HEADING_03, HEADING_04, LABEL_01,
     LABEL_01_MED, MONO_01, T,
 };
-use crate::state::{SeverityFilter, State};
+use crate::state::{SeverityFilter, State, CAPTURE_EXTENSIONS};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = T::new(cx.system_dark());
@@ -33,8 +33,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .accepts_extensions(CAPTURE_EXTENSIONS)
+        .on_drop_files(open_dropped_capture)
+        .on_drop_rejected(reject_dropped_capture)
         .child(shell_header(s, t))
         .child(body)
+}
+
+fn open_dropped_capture(s: &mut State, files: &[PathBuf], _tx: &mut Tx) {
+    if let Some(path) = files.first() {
+        s.open_capture(path.clone());
+    }
+}
+
+fn reject_dropped_capture(s: &mut State, files: &[PathBuf], _tx: &mut Tx) {
+    // A mixed drop delivers accepted files first; a rejected sibling must not replace that import.
+    if s.is_analyzing() {
+        return;
+    }
+    if let Some(path) = files.first() {
+        s.open_capture(path.clone());
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -85,7 +104,7 @@ fn open_capture_dialog(tx: &mut Tx) {
         title: "Open capture".into(),
         ..FileDialogOptions::default()
     }
-    .filter("PCAP captures", &["pcap", "pcapng"]);
+    .filter("PCAP captures", CAPTURE_EXTENSIONS);
     tx.open_file(
         options,
         |s: &mut State, result: FileDialogResult, _tx: &mut Tx| match result {
@@ -237,12 +256,6 @@ fn drop_zone(t: T) -> El {
         .py(28.0)
         .gap(12.0)
         .items_center()
-        .accepts_extensions(&["pcap", "pcapng"])
-        .on_drop_files(|s: &mut State, files: &[PathBuf], _tx: &mut Tx| {
-            if let Some(path) = files.first() {
-                s.open_capture(path.clone());
-            }
-        })
         .child(
             text("Drop a capture here")
                 .key("drop-title")
