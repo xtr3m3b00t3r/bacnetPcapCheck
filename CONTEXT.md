@@ -11,7 +11,9 @@ A glossary of the domain terms for the BACnet Pcap Health Check project. Impleme
 - **Finding** — A detected problem: one issue instance on the network, with severity, affected device(s), evidence, and remediation steps. The unit of output from detection.
 - **Issue** — A category of network problem the tool is built to detect (e.g. duplicate device ID, broadcast storm). Currently scoped to a chosen top 10.
 - **Remediation** — The prescriptive "steps to improve" text a finding carries, aimed at a field engineer.
-- **Report** — The aggregated set of findings, rendered as one self-contained HTML file that the user prints to PDF from a browser.
+- **Report** — The aggregated result of one analysis run: capture stats, health warning, and findings. The data the report view displays and the HTML report exports; not itself a file.
+- **Report view** — The in-app native presentation of a Report: capture summary, filtered findings, and finding detail. Ephemeral, not a deliverable.
+- **HTML report** — The self-contained Carbon-styled HTML rendering of a Report, printable to PDF from a browser. The delivered file export.
 
 ## Seams (the analysis pipeline)
 
