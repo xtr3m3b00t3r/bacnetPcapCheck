@@ -84,6 +84,7 @@ dependencies = [
 name = "baccheck-core"
 version = "0.0.0"
 dependencies = [
+ "baccheck-synth",
  "bacnet-rs",
  "pcap-file",
  "tempfile",
